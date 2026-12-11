@@ -55,3 +55,107 @@ jobs:
             sh -n "$f"
             dash -n "$f"
           done
+
+  # 预编译成品：push main 后为 amd64/arm64 各打一个包发到 Release
+  # （tag 为 build-<commit>），install.sh 和 kota update 优先下载成品，
+  # 拿不到再回落源码编译。不挂在 check 后面：check 里的 govulncheck
+  # 有已知未决漏洞会长期红，但成品只从过了格式/vet/测试的代码出。
+  build:
+    name: build (${{ matrix.arch }})
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          # 与脚本里钉死的工具链版本一致，保证成品核心指纹和
+          # VPS 源码编译算出来的一样。
+          go-version: '1.26.11'
+          cache: true
+
+      - name: Check formatting, vet, tests, shell syntax
+        run: |
+          if [ -n "$(gofmt -l .)" ]; then gofmt -l .; exit 1; fi
+          go vet ./...
+          go test ./...
+          for f in service/kota install.sh service/kota-*; do
+            case "$f" in *.service|*.timer) continue ;; esac
+            sh -n "$f"
+            dash -n "$f"
+          done
+
+      - name: Build panel
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.arch }} \
+            go build -trimpath -ldflags='-s -w' -o dist/kotaui ./cmd/kotaui
+
+      - name: Build sing-box core
+        env:
+          KOTAUI_GOARCH: ${{ matrix.arch }}
+          KOTAUI_GOMAXPROCS: '4'
+        run: sh service/kota-build-singbox-stats dist/sing-box-v2ray
+
+      - name: Package
+        run: |
+          cp -r service dist/service
+          printf '%s\n' "$GITHUB_SHA" > dist/COMMIT
+          sh service/kota-build-singbox-stats --fingerprint > dist/core.fingerprint
+          tar -czf "kotaui-linux-${{ matrix.arch }}.tar.gz" -C dist .
+          sha256sum "kotaui-linux-${{ matrix.arch }}.tar.gz" \
+            > "kotaui-linux-${{ matrix.arch }}.tar.gz.sha256"
+          ls -lh kotaui-linux-*.tar.gz*
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kotaui-linux-${{ matrix.arch }}
+          path: |
+            kotaui-linux-${{ matrix.arch }}.tar.gz
+            kotaui-linux-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    name: release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: kotaui-release
+      cancel-in-progress: false
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: kotaui-linux-*
+          merge-multiple: true
+          path: assets
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="build-$GITHUB_SHA"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" assets/* --clobber
+          else
+            gh release create "$tag" assets/* \
+              --title "KotaUI $GITHUB_SHA" \
+              --notes "CI 预编译成品（commit $GITHUB_SHA）。install.sh / kota update 自动下载校验，一般不用手动下。"
+          fi
+          # 旧成品只留最近 5 个，避免 Release 无限堆积。
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse | .[5:][] | .tagName' \
+            | while read -r old; do
+                [ -n "$old" ] && gh release delete "$old" --yes --cleanup-tag || true
+              done
