@@ -39,14 +39,101 @@ type siteRecord struct {
 	End      int64  `json:"end"`
 }
 
-// siteTotals 是一天内某用户在某服务上的累计：双向流量 + 连接存活时间之和。
+// siteInterval 是当天内的一段真实时间，单位为距上海时区午夜的秒数。
+type siteInterval [2]int64
+
+const siteDaySeconds = 86400
+
+// siteTotals 是一天内某用户在某服务上的累计：双向流量 + 当天真实
+// 时间段并集的时长。Intervals 保存合并后的区间，Duration 是派生总秒数，
+// 单服务单日最多 86400 秒；并发连接重叠部分只计一次。
 type siteTotals struct {
-	Upload   int64 `json:"up"`
-	Download int64 `json:"down"`
-	Duration int64 `json:"dur"`
+	Upload    int64          `json:"up"`
+	Download  int64          `json:"down"`
+	Duration  int64          `json:"dur"`
+	Intervals []siteInterval `json:"iv,omitempty"`
 }
 
 func (t *siteTotals) bytes() int64 { return t.Upload + t.Download }
+
+// mergeSiteIntervals 合并重叠或相接的区间，并裁剪到当天范围内。
+func mergeSiteIntervals(intervals []siteInterval) []siteInterval {
+	clean := make([]siteInterval, 0, len(intervals))
+	for _, interval := range intervals {
+		start, end := interval[0], interval[1]
+		if start < 0 {
+			start = 0
+		}
+		if end > siteDaySeconds {
+			end = siteDaySeconds
+		}
+		if end > start {
+			clean = append(clean, siteInterval{start, end})
+		}
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+	sort.Slice(clean, func(a, b int) bool {
+		if clean[a][0] != clean[b][0] {
+			return clean[a][0] < clean[b][0]
+		}
+		return clean[a][1] < clean[b][1]
+	})
+	merged := clean[:1]
+	for _, interval := range clean[1:] {
+		last := &merged[len(merged)-1]
+		if interval[0] <= last[1] {
+			if interval[1] > last[1] {
+				last[1] = interval[1]
+			}
+			continue
+		}
+		merged = append(merged, interval)
+	}
+	return merged
+}
+
+func siteIntervalsDuration(intervals []siteInterval) int64 {
+	var total int64
+	for _, interval := range mergeSiteIntervals(intervals) {
+		total += interval[1] - interval[0]
+	}
+	if total > siteDaySeconds {
+		return siteDaySeconds
+	}
+	return total
+}
+
+// addInterval 把一段绝对时间（已切到同一天）并入当天区间。
+func (t *siteTotals) addInterval(dayStart, start, end int64) {
+	if end <= start {
+		return
+	}
+	t.Intervals = mergeSiteIntervals(append(t.Intervals, siteInterval{start - dayStart, end - dayStart}))
+	t.Duration = siteIntervalsDuration(t.Intervals)
+}
+
+// normalize 兼容旧账本：旧文件只有 dur 总数、没有区间，无法还原真实
+// 时段，近似转成当天起始的一段并封顶 24 小时；之后新区间与它求并集，
+// 避免升级当天重复计。已有区间的则按区间重算 Duration。
+func (t *siteTotals) normalize() {
+	if len(t.Intervals) == 0 {
+		if t.Duration <= 0 {
+			t.Duration = 0
+			return
+		}
+		duration := t.Duration
+		if duration > siteDaySeconds {
+			duration = siteDaySeconds
+		}
+		t.Intervals = []siteInterval{{0, duration}}
+		t.Duration = duration
+		return
+	}
+	t.Intervals = mergeSiteIntervals(t.Intervals)
+	t.Duration = siteIntervalsDuration(t.Intervals)
+}
 
 // daySiteLedger 是一天的账本：用户 -> 服务 -> 累计。
 type daySiteLedger struct {
@@ -563,7 +650,11 @@ func aggregateSiteRecordsOnce(dataDir, relayUsername, ownDomain string, now time
 		// 关闭时不解析、不写账本，只排空到最后一个完整换行。
 		return advanceSiteOffset(dataDir, recordsPath, size, newOffset)
 	}
-	byDay := map[string][]siteRecord{}
+	type parsedRecord struct {
+		record siteRecord
+		key    string
+	}
+	var records []parsedRecord
 	scanner := bufio.NewScanner(bytes.NewReader(complete))
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	for scanner.Scan() {
@@ -581,39 +672,73 @@ func aggregateSiteRecordsOnce(dataDir, relayUsername, ownDomain string, now time
 		if isOwnDomain(record.Host, ownDomain) {
 			continue
 		}
-		// 账本按面板时区（上海）切天，和界面查的日期一致；不要用服务器本地时间。
-		day := time.Unix(record.End, 0).In(config.PanelLocation).Format("2006-01-02")
-		byDay[day] = append(byDay[day], record)
+		key, _ := mapSiteHost(record.Host)
+		if record.Host == "" {
+			if service := mapSiteIP(record.Dst); service != nil {
+				key = service.id
+			}
+		}
+		records = append(records, parsedRecord{record: record, key: key})
 	}
-	for day, records := range byDay {
-		ledger, err := loadDaySiteLedger(dataDir, day)
+	ledgers := map[string]*daySiteLedger{}
+	getTotals := func(day, user, key string) (*siteTotals, error) {
+		ledger := ledgers[day]
+		if ledger == nil {
+			loaded, err := loadDaySiteLedger(dataDir, day)
+			if err != nil {
+				return nil, err
+			}
+			ledger = loaded
+			ledgers[day] = ledger
+		}
+		userServices := ledger.Services[user]
+		if userServices == nil {
+			userServices = map[string]*siteTotals{}
+			ledger.Services[user] = userServices
+		}
+		totals := userServices[key]
+		if totals == nil {
+			totals = &siteTotals{}
+			userServices[key] = totals
+		}
+		return totals, nil
+	}
+	// 时长只保留保留期内的日期：超长连接切出的过旧片段直接丢弃，
+	// 不写马上会被清理的账本。
+	cutoff := now.In(config.PanelLocation).AddDate(0, 0, -(siteLedgerRetentionDays - 1)).Format("2006-01-02")
+	for _, parsed := range records {
+		record := parsed.record
+		// 流量字节仍按连接结束日（上海时区）归属，保持现状。
+		endDay := time.Unix(record.End, 0).In(config.PanelLocation).Format("2006-01-02")
+		totals, err := getTotals(endDay, record.User, parsed.key)
 		if err != nil {
 			return err
 		}
-		for _, record := range records {
-			key, _ := mapSiteHost(record.Host)
-			if record.Host == "" {
-				if service := mapSiteIP(record.Dst); service != nil {
-					key = service.id
-				}
-			}
-			userServices := ledger.Services[record.User]
-			if userServices == nil {
-				userServices = map[string]*siteTotals{}
-				ledger.Services[record.User] = userServices
-			}
-			totals := userServices[key]
-			if totals == nil {
-				totals = &siteTotals{}
-				userServices[key] = totals
-			}
-			totals.Upload += record.Upload
-			totals.Download += record.Download
-			duration := record.End - record.Start
-			if duration > 0 {
-				totals.Duration += duration
-			}
+		totals.Upload += record.Upload
+		totals.Download += record.Download
+		// 时长按真实时间段切到各天，再与已有区间求并集：
+		// 并发重叠不重复计，跨午夜各算各天，单日最多 24 小时。
+		if record.Start <= 0 || record.End <= record.Start {
+			continue
 		}
+		for segmentStart := record.Start; segmentStart < record.End; {
+			moment := time.Unix(segmentStart, 0).In(config.PanelLocation)
+			dayStart := time.Date(moment.Year(), moment.Month(), moment.Day(), 0, 0, 0, 0, config.PanelLocation)
+			segmentEnd := dayStart.AddDate(0, 0, 1).Unix()
+			if segmentEnd > record.End {
+				segmentEnd = record.End
+			}
+			if day := dayStart.Format("2006-01-02"); day >= cutoff {
+				dayTotals, err := getTotals(day, record.User, parsed.key)
+				if err != nil {
+					return err
+				}
+				dayTotals.addInterval(dayStart.Unix(), segmentStart, segmentEnd)
+			}
+			segmentStart = segmentEnd
+		}
+	}
+	for day, ledger := range ledgers {
 		body, err := json.Marshal(ledger)
 		if err != nil {
 			return err
@@ -673,6 +798,13 @@ func loadDaySiteLedger(dataDir, date string) (*daySiteLedger, error) {
 		decoded.Services = map[string]map[string]*siteTotals{}
 	}
 	decoded.Date = date
+	for _, userServices := range decoded.Services {
+		for _, totals := range userServices {
+			if totals != nil {
+				totals.normalize()
+			}
+		}
+	}
 	return &decoded, nil
 }
 
@@ -757,7 +889,19 @@ func buildSiteRanking(ledger *daySiteLedger, username, ownDomain string) siteRan
 		}
 		m.Upload += totals.Upload
 		m.Download += totals.Download
-		m.Duration += totals.Duration
+		if len(totals.Intervals) > 0 {
+			m.Intervals = append(m.Intervals, totals.Intervals...)
+		} else if totals.Duration > 0 {
+			// 无区间信息的旧数据只能相加，最后统一封顶 24 小时。
+			m.Duration += totals.Duration
+		}
+	}
+	for _, totals := range merged {
+		totals.Intervals = mergeSiteIntervals(totals.Intervals)
+		totals.Duration += siteIntervalsDuration(totals.Intervals)
+		if totals.Duration > siteDaySeconds {
+			totals.Duration = siteDaySeconds
+		}
 	}
 	rows := make([]scored, 0, len(merged))
 	for key, totals := range merged {
@@ -783,6 +927,9 @@ func buildSiteRanking(ledger *daySiteLedger, username, ownDomain string) siteRan
 }
 
 func siteRowFor(key string, totals *siteTotals) siteRow {
+	if totals.Duration > siteDaySeconds {
+		totals = &siteTotals{Upload: totals.Upload, Download: totals.Download, Duration: siteDaySeconds}
+	}
 	if key == "unknown" {
 		return siteRow{Name: "未知域名", Domain: "", Icon: "un", Bytes: totals.bytes(), Duration: totals.Duration}
 	}

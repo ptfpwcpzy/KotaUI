@@ -386,8 +386,9 @@ func TestAggregateSiteRecords(t *testing.T) {
 	if alice == nil || alice["youtube"] == nil || alice["youtube"].bytes() != 1100 {
 		t.Fatalf("alice youtube = %+v, want 1100 bytes", alice["youtube"])
 	}
-	if alice["youtube"].Duration != 40*60 {
-		t.Fatalf("alice youtube duration = %d, want %d", alice["youtube"].Duration, 40*60)
+	// 两条连接同起、一条 30 分钟一条 10 分钟，重叠部分只计一次。
+	if alice["youtube"].Duration != 30*60 {
+		t.Fatalf("alice youtube duration = %d, want %d", alice["youtube"].Duration, 30*60)
 	}
 	if alice["spotify"] != nil {
 		t.Fatalf("torn spotify record must not be aggregated yet, got %+v", alice["spotify"])
@@ -424,6 +425,110 @@ func TestAggregateSiteRecords(t *testing.T) {
 	}
 	if ledger.Services["alice"]["youtube"].bytes() != 1100 {
 		t.Fatalf("youtube must not double count, got %d", ledger.Services["alice"]["youtube"].bytes())
+	}
+}
+
+func TestSiteDurationUnionSplitAndCap(t *testing.T) {
+	siteLastAggregate = time.Time{}
+	siteLastCleanup = time.Time{}
+	dir := t.TempDir()
+	now := time.Now().In(config.PanelLocation)
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, config.PanelLocation)
+	today := todayStart.Format("2006-01-02")
+	yesterday := todayStart.AddDate(0, 0, -1).Format("2006-01-02")
+	at := func(dayOffset, hour, minute int) int64 {
+		return todayStart.AddDate(0, 0, dayOffset).Add(time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute).Unix()
+	}
+	record := func(user, host string, up, down, start, end int64) string {
+		body, _ := json.Marshal(siteRecord{User: user, Host: host, Upload: up, Download: down, Start: start, End: end})
+		return string(body) + "\n"
+	}
+	content := ""
+	// 并发重叠：10:00-11:00 与 10:30-11:30 并集 1.5 小时，
+	// 再加不重叠的 13:00-13:30，共 2 小时。
+	content += record("alice", "tiktok.com", 10, 10, at(0, 10, 0), at(0, 11, 0))
+	content += record("alice", "tiktok.com", 10, 10, at(0, 10, 30), at(0, 11, 30))
+	content += record("alice", "tiktok.com", 10, 10, at(0, 13, 0), at(0, 13, 30))
+	// 不同用户、不同服务各自计时，互不影响。
+	content += record("bob", "tiktok.com", 10, 10, at(0, 10, 0), at(0, 11, 0))
+	content += record("alice", "instagram.com", 10, 10, at(0, 10, 0), at(0, 11, 0))
+	// 跨午夜：昨天 23:00 到今天 01:00，两天各 1 小时，流量记在结束日。
+	content += record("alice", "youtube.com", 100, 100, at(-1, 23, 0), at(0, 1, 0))
+	// 超长连接：3 天前开始、今天中午结束；昨天整天封顶 24 小时，
+	// 今天只算午夜到中午 12 小时。
+	content += record("alice", "netflix.com", 100, 100, at(-3, 0, 0), at(0, 12, 0))
+	// 无效时间不计时长。
+	content += record("alice", "spotify.com", 10, 10, 0, at(0, 12, 0))
+	content += record("alice", "spotify.com", 10, 10, at(0, 12, 0), at(0, 12, 0))
+	writeSiteRecords(t, dir, content)
+	aggregateSiteRecords(dir, "", "", true, true)
+
+	ledger := readDayLedger(t, dir, today)
+	alice := ledger.Services["alice"]
+	if alice["tiktok"].Duration != 2*3600 {
+		t.Fatalf("alice tiktok duration = %d, want %d", alice["tiktok"].Duration, 2*3600)
+	}
+	if ledger.Services["bob"]["tiktok"].Duration != 3600 {
+		t.Fatalf("bob tiktok duration = %d, want 3600", ledger.Services["bob"]["tiktok"].Duration)
+	}
+	if alice["instagram"].Duration != 3600 {
+		t.Fatalf("alice instagram duration = %d, want 3600", alice["instagram"].Duration)
+	}
+	if alice["youtube"].Duration != 3600 || alice["youtube"].bytes() != 200 {
+		t.Fatalf("alice youtube today = %+v, want 3600s/200B", alice["youtube"])
+	}
+	if alice["netflix"].Duration != 12*3600 {
+		t.Fatalf("alice netflix today duration = %d, want %d", alice["netflix"].Duration, 12*3600)
+	}
+	if alice["spotify"].Duration != 0 {
+		t.Fatalf("alice spotify duration = %d, want 0", alice["spotify"].Duration)
+	}
+	yesterdayLedger := readDayLedger(t, dir, yesterday)
+	yAlice := yesterdayLedger.Services["alice"]
+	if yAlice["youtube"].Duration != 3600 {
+		t.Fatalf("alice youtube yesterday duration = %d, want 3600", yAlice["youtube"].Duration)
+	}
+	if yAlice["netflix"].Duration != 86400 {
+		t.Fatalf("alice netflix yesterday duration = %d, want 86400 cap", yAlice["netflix"].Duration)
+	}
+}
+
+func TestSiteLedgerLegacyDurationCapAndMerge(t *testing.T) {
+	siteLastAggregate = time.Time{}
+	siteLastCleanup = time.Time{}
+	dir := t.TempDir()
+	now := time.Now().In(config.PanelLocation)
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, config.PanelLocation)
+	today := todayStart.Format("2006-01-02")
+	// 旧账本只有 dur 总数：84 小时封顶 24 小时，2 小时近似为当天起始一段。
+	legacy := `{"date":"` + today + `","services":{"zwj":{"tiktok":{"up":100,"down":100,"dur":302400},"youtube":{"up":100,"down":100,"dur":7200}}}}`
+	if err := os.MkdirAll(siteLedgerDir(dir), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(siteLedgerDayPath(dir, today), []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ledger := readDayLedger(t, dir, today)
+	ranking := buildSiteRanking(ledger, "zwj", "")
+	for _, row := range ranking.Sites {
+		if row.Duration > 86400 {
+			t.Fatalf("legacy row duration = %d, want <= 86400: %+v", row.Duration, row)
+		}
+	}
+	if ledger.Services["zwj"]["tiktok"].Duration != 86400 {
+		t.Fatalf("legacy tiktok duration = %d, want 86400", ledger.Services["zwj"]["tiktok"].Duration)
+	}
+	// 升级当天新记录 00:30-01:30 与旧 2 小时近似段重叠，不重复计。
+	body, _ := json.Marshal(siteRecord{User: "zwj", Host: "youtube.com", Upload: 10, Download: 10,
+		Start: todayStart.Add(30 * time.Minute).Unix(), End: todayStart.Add(90 * time.Minute).Unix()})
+	writeSiteRecords(t, dir, string(body)+"\n")
+	aggregateSiteRecords(dir, "", "", true, true)
+	ledger = readDayLedger(t, dir, today)
+	if ledger.Services["zwj"]["youtube"].Duration != 7200 {
+		t.Fatalf("merged youtube duration = %d, want 7200", ledger.Services["zwj"]["youtube"].Duration)
+	}
+	if ledger.Services["zwj"]["youtube"].bytes() != 220 {
+		t.Fatalf("merged youtube bytes = %d, want 220", ledger.Services["zwj"]["youtube"].bytes())
 	}
 }
 

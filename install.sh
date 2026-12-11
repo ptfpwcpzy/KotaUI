@@ -261,13 +261,7 @@ prepare_go_toolchain(){
 		return 0
 	fi
 	rm -f "$archive"
-	if ! command -v go >/dev/null 2>&1; then fail '下载 Go 工具链失败。'; fi
-	if ! GOTOOLCHAIN="${GO_VERSION}" GOPROXY="${KOTAUI_GOPROXY:-https://goproxy.cn,direct}" go version >/dev/null 2>&1; then fail '下载 Go 工具链失败。'; fi
-	modcache=$(GOTOOLCHAIN="${GO_VERSION}" GOPROXY="${KOTAUI_GOPROXY:-https://goproxy.cn,direct}" go env GOMODCACHE 2>/dev/null) || fail '下载 Go 工具链失败。'
-	GO_BIN="$modcache/golang.org/toolchain@v${GO_VERSION#go}/bin/go"
-	[ -x "$GO_BIN" ] || fail '下载 Go 工具链失败。'
-	go_meets_requirement "$GO_BIN" || fail 'Go 工具链版本不符合项目要求。'
-	sub_ok "Go 工具链 ${GO_VERSION} 就绪。"
+	fail '下载 Go 工具链失败。'
 }
 
 choose_certificate(){
