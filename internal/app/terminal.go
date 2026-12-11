@@ -50,8 +50,16 @@ func terminalShell() string {
 }
 
 func terminalWorkDir() string {
-	if st, err := os.Stat("/root"); err == nil && st.IsDir() {
-		return "/root"
+	// /root 存在不代表进得去（非 root 运行时 Stat 成功但 chdir 失败，
+	// shell 直接起不来）。实际打开验证，进不去回落 HOME。
+	for _, dir := range []string{"/root", os.Getenv("HOME")} {
+		if dir == "" {
+			continue
+		}
+		if f, err := os.Open(dir); err == nil {
+			_ = f.Close()
+			return dir
+		}
 	}
 	return "/"
 }
