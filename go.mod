@@ -2,10 +2,12 @@ module github.com/ptfpwcpzy/KotaUI
 
 go 1.26.0
 
+toolchain go1.26.12
+
 require (
 	github.com/creack/pty v1.1.24
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	google.golang.org/grpc v1.84.0
 )
 

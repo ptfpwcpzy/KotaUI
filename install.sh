@@ -203,7 +203,7 @@ CERT_SUBJECT=${KOTAUI_CERT_SUBJECT:-}
 CERT_EMAIL=${KOTAUI_CERT_EMAIL:-}
 CERTBOT_BIN=${KOTAUI_CERTBOT_BIN:-certbot}
 GO_BIN=${KOTAUI_GO_BIN:-}
-GO_VERSION=${KOTAUI_GO_VERSION:-go1.26.11}
+GO_VERSION=${KOTAUI_GO_VERSION:-go1.26.12}
 GO_TOOLCHAIN_DIR=${KOTAUI_GO_TOOLCHAIN_DIR:-$PREFIX/go}
 
 [ "$(id -u)" -eq 0 ] || { printf '%s\n' '请使用 root 身份运行安装器。' >&2; exit 1; }
@@ -228,15 +228,16 @@ validate_path(){ case "$1" in ''|*[!A-Za-z0-9_-]*) return 1;; esac; [ "${#1}" -l
 go_meets_requirement(){
 	output=$("$1" version 2>/dev/null || true)
 	minor=$(printf '%s' "$output" | sed -n 's/.* go1\.\([0-9][0-9]*\)\..*/\1/p')
-	[ -n "$minor" ] && [ "$minor" -ge 26 ]
+	patch=$(printf '%s' "$output" | sed -n 's/.* go1\.[0-9][0-9]*\.\([0-9][0-9]*\).*/\1/p')
+	[ -n "$minor" ] && { [ "$minor" -gt 26 ] || { [ "$minor" -eq 26 ] && [ -n "$patch" ] && [ "$patch" -ge 12 ]; }; }
 }
 
 prepare_go_toolchain(){
 	if [ -n "$GO_BIN" ] && command -v "$GO_BIN" >/dev/null 2>&1 && go_meets_requirement "$GO_BIN"; then return 0; fi
 	if command -v go >/dev/null 2>&1 && go_meets_requirement go; then GO_BIN=$(command -v go); return 0; fi
 	case "$(uname -m)" in
-		x86_64|amd64) GO_ARCH=amd64; GO_SHA256=9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec;;
-		aarch64|arm64) GO_ARCH=arm64; GO_SHA256=6c2f29b458b5add0835f18b776f69c8881a6d88428f1484a6da55755e620757e;;
+		x86_64|amd64) GO_ARCH=amd64; GO_SHA256=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f;;
+		aarch64|arm64) GO_ARCH=arm64; GO_SHA256=f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428;;
 		*) fail "当前 CPU 架构 $(uname -m) 未提供受控 Go 工具链。";;
 	esac
 	command -v sha256sum >/dev/null 2>&1 || fail '未找到 sha256sum，无法校验 Go 工具链。'
