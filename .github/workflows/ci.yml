@@ -77,7 +77,7 @@ jobs:
         with:
           # 与脚本里钉死的工具链版本一致，保证成品核心指纹和
           # VPS 源码编译算出来的一样。
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache: true
 
       - name: Check formatting, vet, tests, shell syntax
