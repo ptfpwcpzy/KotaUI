@@ -604,9 +604,10 @@ func TestSiteLedgerRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeSiteRecords(t, dir, "")
-	keep := time.Now().AddDate(0, 0, -(siteLedgerRetentionDays - 1)).Format("2006-01-02")
-	drop := time.Now().AddDate(0, 0, -siteLedgerRetentionDays).Format("2006-01-02")
-	for _, date := range []string{keep, drop, time.Now().Format("2006-01-02")} {
+	now := time.Now().In(config.PanelLocation)
+	keep := now.AddDate(0, 0, -(siteLedgerRetentionDays - 1)).Format("2006-01-02")
+	drop := now.AddDate(0, 0, -siteLedgerRetentionDays).Format("2006-01-02")
+	for _, date := range []string{keep, drop, now.Format("2006-01-02")} {
 		if err := os.WriteFile(siteLedgerDayPath(dir, date), []byte(`{"date":"`+date+`","services":{}}`), 0600); err != nil {
 			t.Fatal(err)
 		}

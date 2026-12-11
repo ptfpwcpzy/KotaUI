@@ -13,6 +13,35 @@ prepare_go_cache() {
   install -d -m 700 "$HOME/go/pkg/mod" "$HOME/.cache/go-build"
 }
 
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+PATCH_DIR=${KOTAUI_SINGBOX_PATCH_DIR:-}
+if [ -z "$PATCH_DIR" ]; then
+  if [ -d "$SCRIPT_DIR/patches" ]; then PATCH_DIR="$SCRIPT_DIR/patches";
+  elif [ -d "$SCRIPT_DIR/../share/kotaui/patches" ]; then PATCH_DIR="$SCRIPT_DIR/../share/kotaui/patches";
+  fi
+fi
+GO_BIN=${KOTAUI_GO_BIN:-go}
+
+# --fingerprint：打印核心构建指纹。版本号、标签、源码地址、Go 版本、
+# 本脚本与补丁任一变化，指纹就变。更新脚本和 CI 共用这一份算法，
+# 保证预编译成品的指纹与源码编译算出来的一致。只算文件内容的哈希，
+# 不带路径，否则每次临时目录不同指纹都对不上。
+if [ "${1:-}" = "--fingerprint" ]; then
+  [ -n "$PATCH_DIR" ] && [ -d "$PATCH_DIR" ] || { printf '%s\n' '未找到 KotaUI 补丁目录。' >&2; exit 1; }
+  {
+    printf '%s\n' "VERSION=${KOTAUI_SINGBOX_VERSION:-}"
+    printf '%s\n' "TAGS=${KOTAUI_SINGBOX_BUILD_TAGS:-}"
+    printf '%s\n' "SOURCE=${KOTAUI_SINGBOX_SOURCE_URL:-}"
+    "$GO_BIN" version 2>/dev/null || true
+    sha256sum "$SCRIPT_DIR/$(basename -- "$0")" | cut -d' ' -f1
+    for patch in "$PATCH_DIR"/*.patch; do
+      [ -f "$patch" ] || continue
+      sha256sum "$patch" | cut -d' ' -f1
+    done
+  } | sha256sum | cut -d' ' -f1
+  exit 0
+fi
+
 DESTINATION=${1:-/opt/kotaui/sing-box-v2ray}
 VERSION=${KOTAUI_SINGBOX_VERSION:-v1.14.4}
 SOURCE_URL=${KOTAUI_SINGBOX_SOURCE_URL:-https://github.com/SagerNet/sing-box.git}
@@ -21,14 +50,14 @@ SOURCE_URL=${KOTAUI_SINGBOX_SOURCE_URL:-https://github.com/SagerNet/sing-box.git
 # 即使用户覆盖了标签也要补上，否则新面板写出的配置在旧核心上无法启动。
 BUILD_TAGS=${KOTAUI_SINGBOX_BUILD_TAGS:-with_v2ray_api,with_utls,with_quic,with_clash_api}
 case ",$BUILD_TAGS," in *,with_clash_api,*) ;; *) BUILD_TAGS="$BUILD_TAGS,with_clash_api";; esac
-GO_BIN=${KOTAUI_GO_BIN:-go}
+# CI 预编译时指定目标架构交叉编译；VPS 上不设，走本机架构。
+TARGET_ARCH=${KOTAUI_GOARCH:-}
 prepare_go_cache
 # sing-box 源码体积不小；Alpine 的 /var/tmp 常为 tmpfs，clone 到内存盘可能写满。
 # 工作目录放到 $HOME 下的磁盘目录。
 WORKDIR=$(mktemp -d "${HOME:-/root}/kotaui-build-work.XXXXXX")
 trap 'rm -rf "$WORKDIR"' EXIT INT TERM
 
-[ "$(id -u)" -eq 0 ] || { printf '%s\n' '构建兼容 sing-box 核心需要 root 权限。' >&2; exit 1; }
 command -v git >/dev/null 2>&1 || { printf '%s\n' '未找到 git，无法构建兼容 sing-box 核心。' >&2; exit 1; }
 command -v "$GO_BIN" >/dev/null 2>&1 || { printf '%s\n' '未找到 Go，无法构建兼容 sing-box 核心。' >&2; exit 1; }
 
@@ -42,13 +71,6 @@ else
   git clone --depth=1 --branch "$VERSION" "$SOURCE_URL" "$WORKDIR/source" >/dev/null 2>&1
   # KotaUI 补丁（service/patches/）：连接关闭时写网站排行记录。补丁打不上
   # 就直接失败，绝不静默编一个没补丁的核心，否则面板写出的配置无法校验。
-  SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-  PATCH_DIR=${KOTAUI_SINGBOX_PATCH_DIR:-}
-  if [ -z "$PATCH_DIR" ]; then
-    if [ -d "$SCRIPT_DIR/patches" ]; then PATCH_DIR="$SCRIPT_DIR/patches";
-    elif [ -d "$SCRIPT_DIR/../share/kotaui/patches" ]; then PATCH_DIR="$SCRIPT_DIR/../share/kotaui/patches";
-    fi
-  fi
   if [ -z "$PATCH_DIR" ] || [ ! -d "$PATCH_DIR" ]; then
     printf '%s\n' '未找到 KotaUI 补丁目录，无法构建带网站排行记录的核心。' >&2
     exit 1
@@ -56,7 +78,12 @@ else
   if ls "$PATCH_DIR"/*.patch >/dev/null 2>&1; then
     (cd "$WORKDIR/source" && git apply "$PATCH_DIR"/*.patch)
   fi
-	(cd "$WORKDIR/source" && GOMAXPROCS=1 CGO_ENABLED=0 "$GO_BIN" build -tags "$BUILD_TAGS" -trimpath -ldflags='-s -w' -o "$CANDIDATE" ./cmd/sing-box)
+  # VPS 小内存默认单线程防爆；CI 内存够，通过 KOTAUI_GOMAXPROCS 放开。
+  if [ -n "$TARGET_ARCH" ]; then
+    (cd "$WORKDIR/source" && GOMAXPROCS=${KOTAUI_GOMAXPROCS:-1} CGO_ENABLED=0 GOOS=linux GOARCH="$TARGET_ARCH" "$GO_BIN" build -tags "$BUILD_TAGS" -trimpath -ldflags='-s -w' -o "$CANDIDATE" ./cmd/sing-box)
+  else
+    (cd "$WORKDIR/source" && GOMAXPROCS=${KOTAUI_GOMAXPROCS:-1} CGO_ENABLED=0 "$GO_BIN" build -tags "$BUILD_TAGS" -trimpath -ldflags='-s -w' -o "$CANDIDATE" ./cmd/sing-box)
+  fi
 fi
 
 CHECK_CONFIG="$WORKDIR/check.json"
@@ -77,7 +104,22 @@ cat > "$CHECK_CONFIG" <<'EOF'
   "outbounds": [{"type":"direct","tag":"direct"}]
 }
 EOF
-"$CANDIDATE" check -c "$CHECK_CONFIG" >/dev/null
+case "$(uname -m)" in
+  x86_64|amd64) host_arch=amd64;;
+  aarch64|arm64) host_arch=arm64;;
+  *) host_arch=$(uname -m);;
+esac
+if [ -z "$TARGET_ARCH" ] || [ "$TARGET_ARCH" = "$host_arch" ]; then
+  "$CANDIDATE" check -c "$CHECK_CONFIG" >/dev/null
+else
+  # 交叉编译的二进制在本机跑不了，配置校验由同批 amd64 构建覆盖
+  # （同一份源码、补丁和标签）；这里至少核对产物架构和构建信息，
+  # 架构不对直接失败，绝不静默放行。
+  "$GO_BIN" version -m "$CANDIDATE" | grep -q "GOARCH=$TARGET_ARCH" || {
+    printf '%s\n' "核心产物架构不是 $TARGET_ARCH，构建失败。" >&2
+    exit 1
+  }
+fi
 TEMP_DESTINATION="$DESTINATION.new"
 install -m 755 "$CANDIDATE" "$TEMP_DESTINATION"
 mv -f "$TEMP_DESTINATION" "$DESTINATION"

@@ -303,7 +303,7 @@ renew(){
 
 update(){
   if [ "${1:-}" != "--yes" ]; then
-    printf '将下载、编译并替换 KotaUI 程序，现有配置与证书不会变动。继续请输入 y [y/N]： '
+    printf '将下载并替换 KotaUI 程序，现有配置与证书不会变动。继续请输入 y [y/N]： '
     IFS= read -r answer || true
     case "$answer" in y|Y) ;; *) return 0;; esac
   fi
@@ -319,6 +319,83 @@ update(){
     return $rc
   fi
   do_update
+}
+
+
+# ---------- 预编译成品 ----------
+# CI 在每次 push main 后把面板+核心成品发到本仓库 Release（tag 为
+# build-<commit>）。更新优先下载与目标 commit 对应的成品包，校验
+# sha256 后解包，省掉装 Go 工具链和现场编译。成品还没构建好、
+# 下载失败或校验不过时返回失败，调用方自动回落源码编译，
+# 绝不装错版本或未经校验的包。
+PREBUILT_BASE=${KOTAUI_PREBUILT_BASE_URL:-https://github.com/ptfpwcpzy/KotaUI/releases}
+
+prebuilt_arch(){
+  case "$(uname -m)" in
+    x86_64|amd64) printf amd64;;
+    aarch64|arm64) printf arm64;;
+    *) return 1;;
+  esac
+}
+
+# download_prebuilt <包所在目录URL> <解包目录> [期望commit]
+download_prebuilt(){
+  dl_url=$1; dl_dest=$2; dl_expect=${3:-}
+  dl_arch=$(prebuilt_arch) || return 1
+  command -v curl >/dev/null 2>&1 || return 1
+  command -v sha256sum >/dev/null 2>&1 || return 1
+  dl_pkg="kotaui-linux-${dl_arch}.tar.gz"
+  dl_tmp=$(mktemp -d) || return 1
+  if ! curl -fsSL --retry 2 --connect-timeout 10 "$dl_url/$dl_pkg" -o "$dl_tmp/pkg.tar.gz" 2>/dev/null; then
+    rm -rf "$dl_tmp"; return 1
+  fi
+  if ! curl -fsSL --retry 2 --connect-timeout 10 "$dl_url/$dl_pkg.sha256" -o "$dl_tmp/pkg.sha256" 2>/dev/null; then
+    rm -rf "$dl_tmp"; return 1
+  fi
+  dl_want=$(awk 'NR==1{print $1}' "$dl_tmp/pkg.sha256")
+  dl_got=$(sha256sum "$dl_tmp/pkg.tar.gz" | cut -d' ' -f1)
+  if [ -z "$dl_want" ] || [ "$dl_want" != "$dl_got" ]; then
+    rm -rf "$dl_tmp"; return 1
+  fi
+  # 包内路径不许有绝对路径或 ..，防解包写到目录外。
+  if tar -tzf "$dl_tmp/pkg.tar.gz" 2>/dev/null | grep -Eq '^/|(^|/)\.\.(/|$)'; then
+    rm -rf "$dl_tmp"; return 1
+  fi
+  install -d -m 755 "$dl_dest"
+  if ! tar -xzf "$dl_tmp/pkg.tar.gz" -C "$dl_dest" 2>/dev/null; then
+    rm -rf "$dl_tmp"; return 1
+  fi
+  rm -rf "$dl_tmp"
+  [ -x "$dl_dest/kotaui" ] && [ -x "$dl_dest/sing-box-v2ray" ] || return 1
+  [ -f "$dl_dest/service/kota" ] && [ -f "$dl_dest/COMMIT" ] || return 1
+  [ -s "$dl_dest/core.fingerprint" ] || return 1
+  dl_commit=$(tr -d '[:space:]' < "$dl_dest/COMMIT")
+  case "$dl_commit" in *[!0-9a-f]*|'') return 1;; esac
+  [ "${#dl_commit}" -eq 40 ] || return 1
+  if [ -n "$dl_expect" ] && [ "$dl_commit" != "$dl_expect" ]; then return 1; fi
+  PREBUILT_COMMIT=$dl_commit
+  return 0
+}
+
+# 用了自定义核心版本/标签/源码/预置核心/补丁目录时，成品核心对不上，
+# 不能用预编译包，只能源码编译。
+prebuilt_allowed(){
+  [ -z "${KOTAUI_SINGBOX_VERSION:-}" ] && [ -z "${KOTAUI_SINGBOX_BUILD_TAGS:-}" ] \
+    && [ -z "${KOTAUI_SINGBOX_SOURCE_URL:-}" ] && [ -z "${KOTAUI_SINGBOX_STATS_CORE:-}" ] \
+    && [ -z "${KOTAUI_SINGBOX_PATCH_DIR:-}" ]
+}
+
+# 仓库 main 最新 commit：先走 GitHub API（不用 git），失败再 git ls-remote。
+latest_commit(){
+  lc=$(curl -fsSL --connect-timeout 10 -H 'Accept: application/vnd.github.sha' \
+    https://api.github.com/repos/ptfpwcpzy/KotaUI/commits/main 2>/dev/null | tr -d '[:space:]')
+  case "$lc" in *[!0-9a-f]*|'') lc='';; esac
+  if [ "${#lc}" -ne 40 ]; then
+    lc=$(git ls-remote https://github.com/ptfpwcpzy/KotaUI.git HEAD 2>/dev/null | awk 'NR==1{print $1}')
+  fi
+  case "$lc" in *[!0-9a-f]*|'') return 1;; esac
+  [ "${#lc}" -eq 40 ] || return 1
+  printf '%s' "$lc"
 }
 
 # 更新失败时把旧二进制恢复回去并重启服务；各步失败也继续，调用方随后走失败路径。
@@ -344,25 +421,28 @@ update_fail_cleanup(){
 }
 
 do_update(){
-  update_status running '正在下载最新项目源码…'
-  prepare_go_cache
-  source=$(mktemp -d /var/tmp/kotaui-build/src.XXXXXX)
-  if ! git clone --depth=1 https://github.com/ptfpwcpzy/KotaUI.git "$source"; then rm -rf "$source"; update_status failed '下载更新失败，请检查网络或更新日志。'; printf '下载更新失败。\n' >&2; return 1; fi
-  new_commit=$(git -C "$source" rev-parse HEAD 2>/dev/null || true)
-  if ! ensure_go_toolchain; then rm -rf "$source"; update_status failed 'Go 工具链不足或校验失败，请查看更新日志。'; printf 'Go 工具链不足或校验失败，更新已取消。\n' >&2; return 1; fi
-  # 核心指纹：版本号、补丁、构建脚本、构建标签、源码地址与 Go 版本都没变时，
-  # 编出来的核心与已安装的相同，直接沿用，跳过几分钟的编译。指纹文件不存在
-  # （本次改动后的第一次更新）或对不上时正常重编；用了预置核心或自定义补丁
-  # 目录时不跳过。
   core_fingerprint_file="$PREFIX/sing-box-v2ray.fingerprint"
-  core_fingerprint=$( {
-    printf '%s\n' "VERSION=${KOTAUI_SINGBOX_VERSION:-}"
-    printf '%s\n' "TAGS=${KOTAUI_SINGBOX_BUILD_TAGS:-}"
-    printf '%s\n' "SOURCE=${KOTAUI_SINGBOX_SOURCE_URL:-}"
-    "$GO_BIN" version 2>/dev/null || true
-    sha256sum "$source/service/kota-build-singbox-stats" 2>/dev/null || true
-    if ls "$source/service/patches/"*.patch >/dev/null 2>&1; then sha256sum "$source/service/patches/"*.patch; fi
-  } | sha256sum | cut -d' ' -f1 )
+  install -d -m 700 /var/tmp/kotaui-build
+  source=$(mktemp -d /var/tmp/kotaui-build/src.XXXXXX)
+  new_commit=$(latest_commit || true)
+  # 优先下载与目标 commit 对应的预编译成品；拿不到（CI 还没构建好、
+  # 网络问题、校验不过）就回落下面的源码编译，版本不会装错。
+  if [ -n "$new_commit" ] && prebuilt_allowed \
+    && download_prebuilt "$PREBUILT_BASE/download/build-$new_commit" "$source" "$new_commit"; then
+    update_status running '已下载预编译成品，正在替换…'
+    core_fingerprint=$(tr -d '[:space:]' < "$source/core.fingerprint")
+  else
+    rm -rf "$source"
+    source=$(mktemp -d /var/tmp/kotaui-build/src.XXXXXX)
+    update_status running '正在下载最新项目源码…'
+    prepare_go_cache
+    if ! git clone --depth=1 https://github.com/ptfpwcpzy/KotaUI.git "$source"; then rm -rf "$source"; update_status failed '下载更新失败，请检查网络或更新日志。'; printf '下载更新失败。\n' >&2; return 1; fi
+    new_commit=$(git -C "$source" rev-parse HEAD 2>/dev/null || true)
+    if ! ensure_go_toolchain; then rm -rf "$source"; update_status failed 'Go 工具链不足或校验失败，请查看更新日志。'; printf 'Go 工具链不足或校验失败，更新已取消。\n' >&2; return 1; fi
+    # 核心指纹与 CI 成品共用 kota-build-singbox-stats --fingerprint 一份算法：
+    # 版本、补丁、构建脚本、标签、源码地址与 Go 版本都没变时直接沿用已安装
+    # 核心，跳过几分钟编译；用了预置核心或自定义补丁目录时不跳过。
+    core_fingerprint=$(KOTAUI_GO_BIN="$GO_BIN" sh "$source/service/kota-build-singbox-stats" --fingerprint 2>/dev/null || true)
   if [ -n "$core_fingerprint" ] && [ -z "${KOTAUI_SINGBOX_STATS_CORE:-}" ] && [ -z "${KOTAUI_SINGBOX_PATCH_DIR:-}" ] && [ -x "$PREFIX/sing-box-v2ray" ] && [ -f "$core_fingerprint_file" ] && [ "$(cat "$core_fingerprint_file" 2>/dev/null)" = "$core_fingerprint" ]; then
     update_status running '核心无变化，跳过重编…'
     if ! cp -p "$PREFIX/sing-box-v2ray" "$source/sing-box-v2ray"; then rm -rf "$source"; update_status failed '复用已安装核心失败，请查看更新日志。'; printf '复用已安装核心失败，更新已取消。\n' >&2; return 1; fi
@@ -372,6 +452,7 @@ do_update(){
   fi
   update_status running '正在构建 KotaUI 面板程序…'
   if ! command -v "$GO_BIN" >/dev/null 2>&1 || ! (cd "$source" && CGO_ENABLED=0 GOTOOLCHAIN=local "$GO_BIN" build -trimpath -ldflags='-s -w' -o "$source/kotaui" ./cmd/kotaui); then rm -rf "$source"; update_status failed '面板程序构建失败，请查看更新日志。'; printf '编译更新失败，更新已取消。\n' >&2; return 1; fi
+  fi
   update_status running '正在原子替换程序与维护脚本…'
   # 从替换开始，任何异常退出（set -e 下任何一步失败）都走兜底：恢复旧二进制、
   # 清理临时源码目录、报 failed，避免服务停机、状态卡在 running。

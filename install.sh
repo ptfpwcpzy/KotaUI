@@ -216,7 +216,7 @@ welcome(){
   printf '    %s2/6%s 设置面板端口与访问路径\n' "$C_BOLD" "$C_RST" >&2
   printf '    %s3/6%s 设置管理员账号与密码\n' "$C_BOLD" "$C_RST" >&2
   printf '    %s4/6%s 安装运行环境\n' "$C_BOLD" "$C_RST" >&2
-  printf '    %s5/6%s 构建面板与核心\n' "$C_BOLD" "$C_RST" >&2
+  printf '    %s5/6%s 安装面板与核心\n' "$C_BOLD" "$C_RST" >&2
   printf '    %s6/6%s 申请证书、启动服务\n' "$C_BOLD" "$C_RST" >&2
   printf '\n  %s适用 Alpine、Debian、Ubuntu；建议单核 512MB 以上内存。\n' "$C_DIM" >&2
   printf '  请确认域名或 IP 已指向本服务器，且 TCP 80 端口可访问。%s\n' "$C_RST" >&2
@@ -262,6 +262,68 @@ prepare_go_toolchain(){
 	fi
 	rm -f "$archive"
 	fail '下载 Go 工具链失败。'
+}
+
+
+# ---------- 预编译成品 ----------
+# CI 把面板+核心成品发到本仓库 Release。安装优先下载最新成品包，
+# 校验 sha256 后解包，不装 Go、不现场编译；下载不到或校验不过
+# 返回失败，调用方回落源码编译，绝不装未经校验的包。
+PREBUILT_BASE=${KOTAUI_PREBUILT_BASE_URL:-https://github.com/ptfpwcpzy/KotaUI/releases}
+PREBUILT_COMMIT=''
+
+prebuilt_arch(){
+  case "$(uname -m)" in
+    x86_64|amd64) printf amd64;;
+    aarch64|arm64) printf arm64;;
+    *) return 1;;
+  esac
+}
+
+# download_prebuilt <包所在目录URL> <解包目录> [期望commit]
+download_prebuilt(){
+  dl_url=$1; dl_dest=$2; dl_expect=${3:-}
+  dl_arch=$(prebuilt_arch) || return 1
+  command -v curl >/dev/null 2>&1 || return 1
+  command -v sha256sum >/dev/null 2>&1 || return 1
+  dl_pkg="kotaui-linux-${dl_arch}.tar.gz"
+  dl_tmp=$(mktemp -d) || return 1
+  if ! curl -fsSL --retry 2 --connect-timeout 10 "$dl_url/$dl_pkg" -o "$dl_tmp/pkg.tar.gz" 2>/dev/null; then
+    rm -rf "$dl_tmp"; return 1
+  fi
+  if ! curl -fsSL --retry 2 --connect-timeout 10 "$dl_url/$dl_pkg.sha256" -o "$dl_tmp/pkg.sha256" 2>/dev/null; then
+    rm -rf "$dl_tmp"; return 1
+  fi
+  dl_want=$(awk 'NR==1{print $1}' "$dl_tmp/pkg.sha256")
+  dl_got=$(sha256sum "$dl_tmp/pkg.tar.gz" | cut -d' ' -f1)
+  if [ -z "$dl_want" ] || [ "$dl_want" != "$dl_got" ]; then
+    rm -rf "$dl_tmp"; return 1
+  fi
+  # 包内路径不许有绝对路径或 ..，防解包写到目录外。
+  if tar -tzf "$dl_tmp/pkg.tar.gz" 2>/dev/null | grep -Eq '^/|(^|/)\.\.(/|$)'; then
+    rm -rf "$dl_tmp"; return 1
+  fi
+  install -d -m 755 "$dl_dest"
+  if ! tar -xzf "$dl_tmp/pkg.tar.gz" -C "$dl_dest" 2>/dev/null; then
+    rm -rf "$dl_tmp"; return 1
+  fi
+  rm -rf "$dl_tmp"
+  [ -x "$dl_dest/kotaui" ] && [ -x "$dl_dest/sing-box-v2ray" ] || return 1
+  [ -f "$dl_dest/service/kota" ] && [ -f "$dl_dest/COMMIT" ] || return 1
+  [ -s "$dl_dest/core.fingerprint" ] || return 1
+  dl_commit=$(tr -d '[:space:]' < "$dl_dest/COMMIT")
+  case "$dl_commit" in *[!0-9a-f]*|'') return 1;; esac
+  [ "${#dl_commit}" -eq 40 ] || return 1
+  if [ -n "$dl_expect" ] && [ "$dl_commit" != "$dl_expect" ]; then return 1; fi
+  PREBUILT_COMMIT=$dl_commit
+  return 0
+}
+
+# 用了自定义核心版本/标签/源码/预置核心/补丁目录时成品对不上，只能源码编译。
+prebuilt_allowed(){
+  [ -z "${KOTAUI_SINGBOX_VERSION:-}" ] && [ -z "${KOTAUI_SINGBOX_BUILD_TAGS:-}" ] \
+    && [ -z "${KOTAUI_SINGBOX_SOURCE_URL:-}" ] && [ -z "${KOTAUI_SINGBOX_STATS_CORE:-}" ] \
+    && [ -z "${KOTAUI_SINGBOX_PATCH_DIR:-}" ]
 }
 
 choose_certificate(){
@@ -336,15 +398,29 @@ choose_admin(){
   idone "3/6" "设置管理员账号和密码" "$ADMIN_USER"
 }
 
+# 运行依赖：成品路径下不需要 git 和 Go，只装运行要用的。
 _install_deps(){
   . /etc/os-release 2>/dev/null || true
   case "${ID:-}" in
     alpine)
-      apk add --no-cache ca-certificates curl git certbot openssl iputils python3 py3-pip py3-virtualenv
+      apk add --no-cache ca-certificates curl certbot openssl iputils python3 py3-pip py3-virtualenv
       ;;
     debian|ubuntu)
       apt-get update -qq
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl git golang-go certbot openssl iputils-ping python3 python3-venv python3-pip
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl certbot openssl iputils-ping python3 python3-venv python3-pip
+      ;;
+  esac
+}
+
+# 构建依赖：只有回落源码编译时才装。
+_install_build_deps(){
+  . /etc/os-release 2>/dev/null || true
+  case "${ID:-}" in
+    alpine)
+      apk add --no-cache git
+      ;;
+    debian|ubuntu)
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git golang-go
       ;;
   esac
 }
@@ -391,11 +467,29 @@ acquire_certificate(){
 _build_panel(){ (cd "$SOURCE_DIR" && CGO_ENABLED=0 GOTOOLCHAIN=local "$GO_BIN" build -trimpath -ldflags='-s -w' -o "$PREFIX/kotaui" ./cmd/kotaui); }
 
 install_program(){
+  PREBUILT=0
+  if [ -z "$SOURCE_DIR" ] && prebuilt_allowed; then
+    SOURCE_DIR=$(mktemp -d); trap 'rm -rf "$SOURCE_DIR"' EXIT
+    sub_note "正在下载预编译成品…"
+    if download_prebuilt "$PREBUILT_BASE/latest/download" "$SOURCE_DIR"; then
+      PREBUILT=1
+      PREBUILT_COMMIT=$(tr -d '[:space:]' < "$SOURCE_DIR/COMMIT")
+      sub_ok "预编译成品下载完成。"
+    else
+      sub_note "成品下载失败，改走源码编译…"
+      rm -rf "$SOURCE_DIR"; SOURCE_DIR=''
+    fi
+  fi
   if [ -z "$SOURCE_DIR" ]; then
+    task "安装构建依赖" _install_build_deps || fail '安装构建依赖失败。'
     SOURCE_DIR=$(mktemp -d); trap 'rm -rf "$SOURCE_DIR"' EXIT
     task "获取 KotaUI 源码" git clone --depth=1 https://github.com/ptfpwcpzy/KotaUI.git "$SOURCE_DIR" || fail '源码获取失败，请检查网络后重试。'
   fi
-  [ -f "$SOURCE_DIR/go.mod" ] || fail '未找到 KotaUI Go 源码。'
+  if [ "$PREBUILT" = 1 ]; then
+    [ -x "$SOURCE_DIR/kotaui" ] && [ -x "$SOURCE_DIR/sing-box-v2ray" ] || fail '预编译成品不完整。'
+  else
+    [ -f "$SOURCE_DIR/go.mod" ] || fail '未找到 KotaUI Go 源码。'
+  fi
   install -d -m 755 "$PREFIX" "$PREFIX/bin" "$DATA_DIR" "$DATA_DIR/sing-box" /usr/local/lib/kotaui
   install -m 755 "$SOURCE_DIR/service/kotaui-update-run" /usr/local/lib/kotaui/kotaui-update-run
   install -m 755 "$SOURCE_DIR/service/kota" "$BIN_DIR/kota"
@@ -407,10 +501,17 @@ install_program(){
 	install -m 644 "$SOURCE_DIR/service/patches/"*.patch "$PREFIX/share/kotaui/patches/"
 	install -m 755 "$SOURCE_DIR/service/kotaui-wait-singbox-config" /usr/local/lib/kotaui/kotaui-wait-singbox-config
   sub_ok "管理脚本已安装。"
-  prepare_go_cache
-  prepare_go_toolchain
-  task "编译面板核心" _build_panel || fail '面板编译失败。'
-  task "构建流量统计核心" env GOTOOLCHAIN=local KOTAUI_GO_BIN="$GO_BIN" "$PREFIX/bin/kota-build-singbox-stats" "$PREFIX/sing-box-v2ray" || fail '流量统计核心构建失败。'
+  if [ "$PREBUILT" = 1 ]; then
+    install -m 755 "$SOURCE_DIR/kotaui" "$PREFIX/kotaui"
+    install -m 755 "$SOURCE_DIR/sing-box-v2ray" "$PREFIX/sing-box-v2ray"
+    install -m 644 "$SOURCE_DIR/core.fingerprint" "$PREFIX/sing-box-v2ray.fingerprint"
+    sub_ok "面板与核心已安装（预编译成品）。"
+  else
+    prepare_go_cache
+    prepare_go_toolchain
+    task "编译面板" _build_panel || fail '面板编译失败。'
+    task "构建流量统计核心" env GOTOOLCHAIN=local KOTAUI_GO_BIN="$GO_BIN" "$PREFIX/bin/kota-build-singbox-stats" "$PREFIX/sing-box-v2ray" || fail '流量统计核心构建失败。'
+  fi
   cat > "$DATA_DIR/runtime.env" <<EOF
 KOTAUI_DATA_DIR=$DATA_DIR
 KOTAUI_LISTEN=0.0.0.0:$PANEL_PORT
@@ -424,13 +525,17 @@ KOTAUI_TLS_KEY=$DATA_DIR/certs/privkey.pem
 KOTAUI_ADMIN_USER='$(printf %s "$ADMIN_USER" | sed "s/'/'\\''/g")'
 KOTAUI_ADMIN_PASSWORD='$(printf %s "$ADMIN_PASSWORD" | sed "s/'/'\\''/g")'
 	KOTAUI_CERTBOT_BIN=$CERTBOT_BIN
-	KOTAUI_GO_BIN=$GO_BIN
+	KOTAUI_GO_BIN=${GO_BIN:-go}
 	KOTAUI_SINGBOX_BIN=$PREFIX/sing-box-v2ray
 KOTAUI_SINGBOX_CONFIG=$DATA_DIR/sing-box/config.json
 KOTAUI_MANAGE_SINGBOX=1
 KOTAUI_STATS_PORT=9090
 EOF
-  git -C "$SOURCE_DIR" rev-parse HEAD > "$DATA_DIR/installed.commit" 2>/dev/null || true
+  if [ "$PREBUILT" = 1 ]; then
+    printf '%s\n' "$PREBUILT_COMMIT" > "$DATA_DIR/installed.commit"
+  else
+    git -C "$SOURCE_DIR" rev-parse HEAD > "$DATA_DIR/installed.commit" 2>/dev/null || true
+  fi
   chmod 600 "$DATA_DIR/runtime.env"
   sub_ok "面板配置已生成。"
 }
@@ -496,7 +601,7 @@ choose_certificate
 choose_panel
 choose_admin
 progress "4/6"; step_begin "4/6" "安装运行环境"; install_packages; step_end
-progress "5/6"; step_begin "5/6" "构建面板与核心"; install_program; step_end
+progress "5/6"; step_begin "5/6" "安装面板与核心"; install_program; step_end
 progress "6/6"; step_begin "6/6" "申请证书、启动服务"; acquire_certificate
 task "注册系统服务" _install_services || fail '系统服务注册失败。'
 step_end
