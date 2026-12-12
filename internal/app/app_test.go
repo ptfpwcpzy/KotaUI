@@ -286,7 +286,7 @@ func TestCertificateStatusShowsExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	status := certificateStatus(path)
-	if !status.Valid || status.ExpiresAt != expiresAt.Local().Format("2006-01-02") || status.Days < 8 {
+	if !status.Valid || status.ExpiresAt != expiresAt.In(config.PanelLocation).Format("2006-01-02") || status.Days < 8 {
 		t.Fatalf("unexpected certificate status: %#v", status)
 	}
 }
@@ -908,7 +908,7 @@ func TestServiceCommandSelectsOpenRC(t *testing.T) {
 	previous := systemdAvailable
 	systemdAvailable = func() bool { return false }
 	t.Cleanup(func() { systemdAvailable = previous })
-	command := serviceCommand("kotaui-singbox", "restart")
+	command := serviceCommand(context.Background(), "kotaui-singbox", "restart")
 	if len(command.Args) != 3 || command.Args[0] != "rc-service" || command.Args[1] != "kotaui-singbox" || command.Args[2] != "restart" {
 		t.Fatalf("unexpected OpenRC command %#v", command.Args)
 	}

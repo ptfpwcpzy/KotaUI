@@ -116,6 +116,12 @@ func (a *App) syncTraffic() {
 		return
 	}
 	prevSync := a.lastTrafficSync
+	if prevSync.IsZero() {
+		// First sync after startup: the config New just wrote reflects
+		// expiry as of startedAt, so compare against that instead of
+		// skipping the check and missing a flip right after startup.
+		prevSync = a.startedAt
+	}
 	a.lastTrafficSync = nowTime
 	state := a.store.Snapshot()
 	relayLanding := state.Settings.Relay.Enabled && state.Settings.Relay.Role == "landing" && state.Settings.Relay.Username != ""
@@ -132,9 +138,7 @@ func (a *App) syncTraffic() {
 	// the same client state at the previous sync time and at now instead;
 	// only the expiry check can differ (paused state and traffic limits do
 	// not depend on time), and edits made through the panel cannot trip
-	// this because both sides use the current ExpiresAt. The first sync
-	// after startup skips the check: New just wrote the config, so there
-	// is nothing to catch up on.
+	// this because both sides use the current ExpiresAt.
 	expiryChanged := false
 	if !prevSync.IsZero() {
 		for _, client := range state.Clients {
@@ -163,7 +167,7 @@ func (a *App) syncTraffic() {
 		}
 		return
 	}
-	month := nowTime.Format("2006-01")
+	month := nowTime.In(config.PanelLocation).Format("2006-01")
 	today := nowTime.In(config.PanelLocation).Format("2006-01-02")
 	expectedCounters := len(state.Clients)
 	if relayLanding {
@@ -234,6 +238,8 @@ func (a *App) syncTraffic() {
 		for i := range next.Clients {
 			client := &next.Clients[i]
 			wasActive := client.Active(nowTime)
+			blockedByStalePeriod := (client.MonthlyLimitBytes > 0 && client.Month != month && client.MonthlyUsedBytes >= client.MonthlyLimitBytes) ||
+				(client.DailyLimitBytes > 0 && client.DailyDate != today && client.DailyUsedBytes >= client.DailyLimitBytes)
 			if client.Month != month {
 				client.Month = month
 				client.MonthlyUsedBytes = 0
@@ -263,7 +269,7 @@ func (a *App) syncTraffic() {
 				client.LastActiveAt = nowTime.UTC()
 			}
 			next.TrafficCounters[client.Username] = now
-			if wasActive != client.Active(nowTime) {
+			if wasActive != client.Active(nowTime) || (blockedByStalePeriod && client.Active(nowTime)) {
 				reloadCore = true
 			}
 		}
@@ -352,7 +358,7 @@ func (a *App) resetMonth() {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	current := time.Now().Format("2006-01")
+	current := time.Now().In(config.PanelLocation).Format("2006-01")
 	snapshot := a.store.Snapshot()
 	needsReset := false
 	for _, client := range snapshot.Clients {
@@ -417,7 +423,7 @@ func (a *App) recordDailyUsage(totalUsed int64, now time.Time) {
 	})
 }
 
-func lastSevenDays(s config.State, now time.Time) []map[string]any {
+func lastFifteenDays(s config.State, now time.Time) []map[string]any {
 	byDate := map[string]int64{}
 	for _, row := range s.DailyUsage {
 		byDate[row.Date] = row.Bytes

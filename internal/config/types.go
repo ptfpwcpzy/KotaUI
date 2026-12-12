@@ -268,10 +268,12 @@ func (c Client) Active(now time.Time) bool {
 	if c.TotalLimitBytes > 0 && c.UsedBytes >= c.TotalLimitBytes {
 		return false
 	}
-	if c.MonthlyLimitBytes > 0 && c.MonthlyUsedBytes >= c.MonthlyLimitBytes {
+	// 月/日用量只在所属周期内有效：周期已翻转但后台还没清零时，
+	// 过期用量不能继续挡人（清零由后台同步完成，这里只判断）。
+	if c.MonthlyLimitBytes > 0 && (c.Month == "" || c.Month == now.In(PanelLocation).Format("2006-01")) && c.MonthlyUsedBytes >= c.MonthlyLimitBytes {
 		return false
 	}
-	if c.DailyLimitBytes > 0 && c.DailyUsedBytes >= c.DailyLimitBytes {
+	if c.DailyLimitBytes > 0 && (c.DailyDate == "" || c.DailyDate == now.In(PanelLocation).Format("2006-01-02")) && c.DailyUsedBytes >= c.DailyLimitBytes {
 		return false
 	}
 	return true

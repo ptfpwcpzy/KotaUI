@@ -6,23 +6,38 @@ RUNTIME_ENV=${KOTAUI_RUNTIME_ENV:-/var/lib/kotaui/runtime.env}
 set -a
 . "$RUNTIME_ENV"
 set +a
+# 管理员密码不导出给 certbot 及其 deploy hook 子进程。
+unset KOTAUI_ADMIN_PASSWORD
 CERTBOT_BIN=${KOTAUI_CERTBOT_BIN:-certbot}
 
 reload_services() {
   if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl try-restart kotaui kotaui-singbox
   elif command -v rc-service >/dev/null 2>&1; then
-    rc-service kotaui restart || true
-    rc-service kotaui-singbox restart || true
+    rc=0
+    rc-service kotaui restart || rc=1
+    rc-service kotaui-singbox restart || rc=1
+    return "$rc"
+  else
+    return 1
   fi
 }
 
 if [ "${1:-}" = "--reload-after-renewal" ]; then
-  reload_services
-  exit 0
+  if reload_services; then exit 0; else exit 1; fi
 fi
 
+# deploy hook 必须用绝对路径：certbot 可能在任意工作目录、任意 PATH 下执行它，
+# $0 是相对路径或裸命令名时 hook 会找不到脚本，续签后服务不重启。
+case "$0" in
+  /*) self=$0;;
+  */*) self=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0");;
+  *) self=$(command -v -- "$0" 2>/dev/null || printf '%s' "$0");;
+esac
+# 路径含空格等字符时单引号转义，避免 hook 的 shell 解析出错。
+self_q=$(printf "'%s'" "$(printf '%s' "$self" | sed "s/'/'\\\\''/g")")
+
 # Certbot 仅在实际签发或续签成功后调用 deploy hook，避免每次例行检查都重启服务。
-if ! "$CERTBOT_BIN" renew --quiet --deploy-hook "$0 --reload-after-renewal"; then
+if ! "$CERTBOT_BIN" renew --quiet --deploy-hook "$self_q --reload-after-renewal"; then
   exit 1
 fi

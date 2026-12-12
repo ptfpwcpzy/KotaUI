@@ -1,9 +1,11 @@
 package app
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os/exec"
@@ -86,7 +88,25 @@ func (a *App) inboundAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, current := range a.store.Snapshot().Inbounds {
-			if current.ID == id && incoming.Type == "reality" {
+			if current.ID != id {
+				continue
+			}
+			// 前端编辑表单不回传这些字段：没传（空值）时保留原值，
+			// 不能清空，更不能在校验时被重新随机生成导致客户端断连。
+			if incoming.ServerPassword == "" {
+				incoming.ServerPassword = current.ServerPassword
+			}
+			if incoming.ObfsPassword == "" {
+				incoming.ObfsPassword = current.ObfsPassword
+			}
+			if incoming.Listen == "" && !incoming.UseIPv6 {
+				incoming.Listen = current.Listen
+				incoming.UseIPv6 = current.UseIPv6
+			}
+			if incoming.Network == "" {
+				incoming.Network = current.Network
+			}
+			if incoming.Type == "reality" {
 				if incoming.PrivateKey == "" {
 					incoming.PrivateKey = current.PrivateKey
 				}
@@ -96,8 +116,8 @@ func (a *App) inboundAction(w http.ResponseWriter, r *http.Request) {
 				if incoming.ShortID == "" {
 					incoming.ShortID = current.ShortID
 				}
-				break
 			}
+			break
 		}
 		if err := a.prepareRealityInbound(&incoming); err != nil {
 			serverError(w, err)
@@ -173,6 +193,17 @@ func (a *App) clients(w http.ResponseWriter, r *http.Request) {
 		}
 		client := request.Client
 		client.SubscriptionSuffix = ""
+		// 新客户端的用量与状态一律从零开始，不接受请求里带入的旧账。
+		client.UsedBytes = 0
+		client.UploadBytes = 0
+		client.DownloadBytes = 0
+		client.MonthlyUsedBytes = 0
+		client.MonthlyDownloadBytes = 0
+		client.DailyUsedBytes = 0
+		client.DailyHistory = nil
+		client.Paused = false
+		client.Relay = false
+		client.LastActiveAt = time.Time{}
 		var err error
 		client.ExpiresAt, err = resolveClientExpiry("", client.ExpiresAt, request.ExpiryUnit, request.ExpiryAmount, time.Now())
 		if err != nil {
@@ -185,11 +216,14 @@ func (a *App) clients(w http.ResponseWriter, r *http.Request) {
 		}
 		client.ID = config.NewID()
 		client.CreatedAt = time.Now().UTC()
-		client.Month = time.Now().Format("2006-01")
+		client.Month = time.Now().In(config.PanelLocation).Format("2006-01")
 		client.DailyDate = time.Now().In(config.PanelLocation).Format("2006-01-02")
 		client.Credentials = map[string]string{}
 		client.TUICPasswords = map[string]string{}
 		err = a.mutate(func(s *config.State) error {
+			if s.Settings.Relay.Username != "" && s.Settings.Relay.Username == client.Username {
+				return errors.New("用户名与中转账号重名")
+			}
 			for _, existing := range s.Clients {
 				if existing.Username == client.Username {
 					return errors.New("用户名已存在")
@@ -354,6 +388,9 @@ func (a *App) updateClient(id string, request clientCreateRequest) error {
 		if err := validateClientInput(incoming); err != nil {
 			return err
 		}
+		if s.Settings.Relay.Username != "" && s.Settings.Relay.Username == incoming.Username {
+			return errors.New("用户名与中转账号重名")
+		}
 		for _, other := range s.Clients {
 			if other.ID != id && other.Username == incoming.Username {
 				return errors.New("用户名已存在")
@@ -392,6 +429,7 @@ func (a *App) updateClient(id string, request clientCreateRequest) error {
 		target.ExpiresAt = incoming.ExpiresAt
 		target.MaxOnlineIPs = incoming.MaxOnlineIPs
 		target.SpeedLimitEnabled = incoming.SpeedLimitEnabled
+		target.SpeedLimitKBps = incoming.SpeedLimitKBps
 		if request.RandomSubscriptionSuffix != nil {
 			if *request.RandomSubscriptionSuffix {
 				if target.SubscriptionSuffix == "" {
@@ -527,7 +565,9 @@ func generateRealityKeypair(binary string) (string, string, error) {
 	if !filePresent(binary) {
 		return "", "", errors.New("未找到 sing-box，无法自动生成 REALITY 密钥")
 	}
-	output, err := exec.Command(binary, "generate", "reality-keypair").CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	output, err := exec.CommandContext(ctx, binary, "generate", "reality-keypair").CombinedOutput()
+	cancel()
 	if err != nil {
 		return "", "", fmt.Errorf("生成 REALITY 密钥失败：%s", strings.TrimSpace(string(output)))
 	}
@@ -566,6 +606,9 @@ func validateInbound(v *config.Inbound) error {
 	} else if v.Listen == "" || v.Listen == "::" {
 		v.Listen = "0.0.0.0"
 	}
+	if net.ParseIP(v.Listen) == nil {
+		return errors.New("监听地址必须是有效的 IP 地址")
+	}
 	if v.Port < 1024 || v.Port > 65535 {
 		return errors.New("端口必须在 1024–65535 之间")
 	}
@@ -588,6 +631,9 @@ func validateInbound(v *config.Inbound) error {
 		v.HandshakeServer, v.SNI = server, sni
 		if v.HandshakePort == 0 {
 			v.HandshakePort = 443
+		}
+		if v.HandshakePort < 1 || v.HandshakePort > 65535 {
+			return errors.New("REALITY 目标端口必须在 1–65535 之间")
 		}
 		if v.ShortID == "" {
 			v.ShortID = config.RandomHex(8)
@@ -641,10 +687,13 @@ func normalizeProtocolSecrets(s *store.Store, singBoxBin string) error {
 			if inbound.Type == "reality" && !validRealityKeyPair(inbound.PrivateKey, inbound.PublicKey) {
 				privateKey, publicKey, err := generateRealityKeypair(singBoxBin)
 				if err != nil {
-					return fmt.Errorf("修复 REALITY 入站 %q 的密钥失败：%w", inbound.Name, err)
+					// 密钥修复失败只告警：该入站不可用，但不能拖垮整个面板启动，
+					// 其它入站和面板本身还要能用（用户可在面板里删掉或重建它）。
+					log.Printf("警告：修复 REALITY 入站 %q 的密钥失败，该入站暂不可用：%v", inbound.Name, err)
+				} else {
+					inbound.PrivateKey = privateKey
+					inbound.PublicKey = publicKey
 				}
-				inbound.PrivateKey = privateKey
-				inbound.PublicKey = publicKey
 			}
 			if inbound.Type == "shadowsocks2022" && !validSS2022Key(inbound.ServerPassword) {
 				inbound.ServerPassword = config.RandomBase64(32)

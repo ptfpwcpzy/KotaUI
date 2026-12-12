@@ -1,10 +1,5 @@
 /* Design reminder: add TUIC without expanding the user’s mental load. Certificate, TLS, UUID, password and safe transport defaults are automatic. */
 (() => {
-  const baseProtocolName = window.protocolName;
-  window.protocolName = function protocolNameWithTUIC(type) {
-    return type === 'tuic' ? 'TUIC' : baseProtocolName(type);
-  };
-
   function fields(type, existing) {
     if (type !== 'tuic') return window.protocolFields(type, existing);
     return '';

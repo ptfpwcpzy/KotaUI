@@ -123,7 +123,10 @@ func (s *Store) UpdateWith(fn func(*config.State) error, apply func(config.State
 	}
 	if err := s.save(candidate); err != nil {
 		if apply != nil {
-			_ = apply(previous)
+			if rollbackErr := apply(previous); rollbackErr != nil {
+				log.Printf("store: save failed (%v) and rollback also failed: %v", err, rollbackErr)
+				return errors.Join(err, errors.New("回滚已应用的配置失败："+rollbackErr.Error()))
+			}
 		}
 		return err
 	}
@@ -193,7 +196,7 @@ func (s *Store) backup() error {
 	}
 	var disk config.State
 	if err := json.Unmarshal(body, &disk); err == nil && hasPlaintext(disk) {
-		encrypted, err := encryptState(s.key, disk)
+		encrypted, err := reencryptDiskState(s.key, disk)
 		if err != nil {
 			return err
 		}

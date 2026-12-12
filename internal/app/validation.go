@@ -18,7 +18,7 @@ func validateClientInput(client config.Client) error {
 	if len(client.InboundIDs) == 0 {
 		return errors.New("至少选择一个入站")
 	}
-	if client.TotalLimitBytes < 0 || client.MonthlyLimitBytes < 0 || client.MaxOnlineIPs < 0 {
+	if client.TotalLimitBytes < 0 || client.MonthlyLimitBytes < 0 || client.DailyLimitBytes < 0 || client.MaxOnlineIPs < 0 {
 		return errors.New("流量配额和在线 IP 限制不能小于 0")
 	}
 	if client.SpeedLimitKBps < 0 || client.SpeedLimitKBps > config.MaxSpeedLimitKBps {

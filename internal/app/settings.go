@@ -119,6 +119,9 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		if incoming.Relay != nil {
 			s.Settings.Relay = *incoming.Relay
 		}
+		if incoming.SiteDetailEnabled != nil {
+			s.Settings.SiteDetailEnabled = *incoming.SiteDetailEnabled
+		}
 		applyDashboardSettings(&s.Settings, incoming)
 		return nil
 	})
@@ -129,8 +132,6 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	settings := a.store.Snapshot().Settings
 	writeJSON(w, http.StatusAccepted, map[string]any{"settings": settings, "applied": false, "message": "访问控制设置已保存，正在重启 sing-box 核心并检查恢复。"})
 }
-
-// settingsApplyStatusHandler 供前端轮询设置应用任务：是否还在执行、最近一次是否失败。
 
 // settingsApplyStatusHandler 供前端轮询设置应用任务：是否还在执行、最近一次是否失败。
 func (a *App) settingsApplyStatusHandler(w http.ResponseWriter, r *http.Request) {
@@ -256,8 +257,6 @@ func normalizeOutboundStrategy(value string) (string, error) {
 		return "", errors.New("出站网络策略无效")
 	}
 }
-
-// normalizeRelay 校验中转配置：关闭时直接清空；落地机首次开启时随机生成端口和账号并固定下来。
 
 // normalizeRelay 校验中转配置：关闭时直接清空；落地机首次开启时随机生成端口和账号并固定下来。
 func (a *App) normalizeRelay(incoming config.RelaySettings) (config.RelaySettings, error) {

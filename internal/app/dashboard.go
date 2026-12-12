@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -134,7 +135,9 @@ func managedSingBoxProcessUptime(bootSeconds float64) int64 {
 
 func singBoxServicePID() int {
 	if systemdAvailable() {
-		out, err := exec.Command("systemctl", "show", "kotaui-singbox", "--property=MainPID", "--value").Output()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		out, err := exec.CommandContext(ctx, "systemctl", "show", "kotaui-singbox", "--property=MainPID", "--value").Output()
+		cancel()
 		if err != nil {
 			return 0
 		}
@@ -249,7 +252,9 @@ func serviceActiveUnix(unit string) int64 {
 	if !systemdAvailable() {
 		return 0
 	}
-	out, err := exec.Command("systemctl", "show", unit, "--property=ActiveEnterTimestampUSec", "--value").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	out, err := exec.CommandContext(ctx, "systemctl", "show", unit, "--property=ActiveEnterTimestampUSec", "--value").Output()
+	cancel()
 	if err != nil {
 		return 0
 	}
@@ -292,9 +297,13 @@ func certificateStatus(certPath string) certificateInfo {
 	if err != nil {
 		return certificateInfo{Present: true, Message: "无法读取证书"}
 	}
-	expiresAt := certificate.NotAfter.Local().Format("2006-01-02")
-	days := int(time.Until(certificate.NotAfter).Hours() / 24)
-	if days < 0 {
+	expiresAt := certificate.NotAfter.In(config.PanelLocation).Format("2006-01-02")
+	now := time.Now()
+	days := int(certificate.NotAfter.Sub(now).Hours() / 24)
+	if now.Before(certificate.NotBefore) {
+		return certificateInfo{Present: true, Days: days, ExpiresAt: expiresAt, Message: "证书尚未生效"}
+	}
+	if !now.Before(certificate.NotAfter) {
 		return certificateInfo{Present: true, Days: days, ExpiresAt: expiresAt, Message: "证书已过期"}
 	}
 	return certificateInfo{Present: true, Valid: true, Days: days, ExpiresAt: expiresAt, Message: "证书有效"}
@@ -305,7 +314,11 @@ func dashboardHints(state config.State, certificate certificateInfo, services []
 	for _, service := range services {
 		running, _ := service["running"].(bool)
 		if !running {
-			hints = append(hints, healthHint{Level: "danger", Title: service["name"].(string) + " 未运行", Detail: "请检查服务状态后重新启动。", Target: "settings"})
+			name, _ := service["name"].(string)
+			if name == "" {
+				name = "服务"
+			}
+			hints = append(hints, healthHint{Level: "danger", Title: name + " 未运行", Detail: "请检查服务状态后重新启动。", Target: "settings"})
 		}
 	}
 	if !certificate.Valid {
@@ -327,8 +340,10 @@ func dashboardHints(state config.State, certificate certificateInfo, services []
 			continue
 		}
 		if client.ExpiresAt != "" {
-			if expires, err := time.Parse("2006-01-02", client.ExpiresAt); err == nil {
-				days := int(expires.Sub(now).Hours() / 24)
+			if expires, err := time.ParseInLocation("2006-01-02", client.ExpiresAt, config.PanelLocation); err == nil {
+				localNow := now.In(config.PanelLocation)
+				today := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, config.PanelLocation)
+				days := int(expires.Sub(today).Hours() / 24)
 				if days >= 0 && days <= 3 {
 					hints = append(hints, healthHint{Level: "warning", Title: client.Username + " 即将到期", Detail: fmt.Sprintf("剩余 %d 天。", days), Target: "clients"})
 				}
@@ -353,18 +368,28 @@ func formatBytes(value int64) string {
 
 var systemdAvailable = hasSystemd
 
-func serviceCommand(unit, action string) *exec.Cmd {
+func serviceCommand(ctx context.Context, unit, action string) *exec.Cmd {
 	if systemdAvailable() {
-		return exec.Command("systemctl", action, unit)
+		return exec.CommandContext(ctx, "systemctl", action, unit)
 	}
-	return exec.Command("rc-service", unit, action)
+	return exec.CommandContext(ctx, "rc-service", unit, action)
+}
+
+// runServiceCommand 执行服务启停命令并封顶 30 秒，避免 systemctl
+// 挂死时把面板请求或核心重启一直拖住。
+func runServiceCommand(unit, action string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return serviceCommand(ctx, unit, action).CombinedOutput()
 }
 
 func serviceRunning(name string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	if systemdAvailable() {
-		return exec.Command("systemctl", "is-active", "--quiet", name).Run() == nil
+		return exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", name).Run() == nil
 	}
-	return exec.Command("rc-service", name, "status").Run() == nil
+	return exec.CommandContext(ctx, "rc-service", name, "status").Run() == nil
 }
 
 func (a *App) serviceAction(w http.ResponseWriter, r *http.Request) {
@@ -397,16 +422,15 @@ func (a *App) serviceAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "sing-box 核心已恢复运行"})
 		return
 	}
-	command := serviceCommand(unit, parts[1])
 	if parts[0] == "panel" && parts[1] == "restart" {
 		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "message": "面板正在重启，请稍候等待自动恢复"})
 		go func() {
 			time.Sleep(250 * time.Millisecond)
-			_ = command.Run()
+			_, _ = runServiceCommand(unit, parts[1])
 		}()
 		return
 	}
-	if output, err := command.CombinedOutput(); err != nil {
+	if output, err := runServiceCommand(unit, parts[1]); err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": strings.TrimSpace(string(output))})
 		return
 	}
@@ -477,7 +501,7 @@ func (a *App) dashboard(w http.ResponseWriter, _ *http.Request) {
 		"certificate":         certificate,
 		"services":            services,
 		"healthHints":         dashboardHints(s, certificate, services),
-		"dailyTraffic":        lastSevenDays(s, time.Now()),
+		"dailyTraffic":        lastFifteenDays(s, time.Now()),
 		"dailyTrafficByUser":  dailyTrafficByUser(s, time.Now()),
 		"liveSites":           liveSites,
 	})

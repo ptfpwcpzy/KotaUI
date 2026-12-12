@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,5 +123,32 @@ func TestOpenBothCorruptReturnsError(t *testing.T) {
 	}
 	if _, err := Open(dir, "example.com"); err == nil {
 		t.Fatal("Open must fail when both state.json and state.json.bak are corrupt")
+	}
+}
+
+// 保存失败且回滚也失败时，错误里要明确带上回滚失败，内存态不提交。
+func TestUpdateWithRollbackFailureIsReported(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir, "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 把主文件路径指到一个目录，保存必然失败。
+	s.path = dir
+	apply := func(state config.State) error {
+		if state.DailyAnchor == 0 {
+			return errors.New("rollback boom")
+		}
+		return nil
+	}
+	err = s.UpdateWith(func(st *config.State) error {
+		st.DailyAnchor = 1
+		return nil
+	}, apply)
+	if err == nil || !strings.Contains(err.Error(), "回滚") || !strings.Contains(err.Error(), "rollback boom") {
+		t.Fatalf("rollback failure must be reported, got %v", err)
+	}
+	if got := s.Snapshot().DailyAnchor; got != 0 {
+		t.Fatalf("candidate must not commit on save failure, anchor = %d", got)
 	}
 }

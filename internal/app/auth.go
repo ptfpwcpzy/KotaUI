@@ -30,8 +30,6 @@ const (
 )
 
 // loginBanDuration escalates per ban: 1m, 2m, 4m, … capped at 24h.
-
-// loginBanDuration escalates per ban: 1m, 2m, 4m, … capped at 24h.
 func loginBanDuration(bans int) time.Duration {
 	d := time.Minute
 	for i := 1; i < bans; i++ {
@@ -111,9 +109,6 @@ func (a *App) noteLoginFailure(r *http.Request) {
 	a.loginFails[key] = attempt
 	a.sweepLoginFailsLocked(now)
 }
-
-// sweepLoginFailsLocked drops stale entries so a distributed attack can't
-// grow the map without bound. Callers must hold loginMu.
 
 // sweepLoginFailsLocked drops stale entries so a distributed attack can't
 // grow the map without bound. Callers must hold loginMu.

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"os/exec"
@@ -55,16 +56,19 @@ func (a *App) renewCertificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = logFile.WriteString("\n[" + time.Now().Format(time.RFC3339) + "] 面板请求续签检查\n")
-	cmd := exec.Command("/usr/local/bin/kota-cert-renew")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	cmd := exec.CommandContext(ctx, "/usr/local/bin/kota-cert-renew")
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	if err := cmd.Start(); err != nil {
+		cancel()
 		_ = logFile.Close()
 		finish("failed", "无法启动证书续签检查。")
 		serverError(w, err)
 		return
 	}
 	go func() {
+		defer cancel()
 		err := cmd.Wait()
 		_ = logFile.Close()
 		if err != nil {

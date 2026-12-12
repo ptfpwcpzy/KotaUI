@@ -13,6 +13,31 @@ prepare_go_cache() {
   install -d -m 700 "$HOME/go/pkg/mod" "$HOME/.cache/go-build"
 }
 
+# 带超时的命令执行：有 timeout 命令就用它；没有（部分 BusyBox 构建）
+# 用后台看门狗兜底，避免 git clone 网络挂死时无限等下去。
+run_timeout() {
+  rt_secs=$1; shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$rt_secs" "$@"
+    return $?
+  fi
+  "$@" &
+  rt_pid=$!
+  ( trap 'kill "$rt_wpid" 2>/dev/null; exit 0' TERM
+    sleep "$rt_secs" & rt_wpid=$!
+    wait "$rt_wpid" 2>/dev/null
+    kill -TERM "$rt_pid" 2>/dev/null
+    sleep 5 & rt_wpid=$!
+    wait "$rt_wpid" 2>/dev/null
+    kill -KILL "$rt_pid" 2>/dev/null ) &
+  rt_watchdog=$!
+  rt_rc=0
+  wait "$rt_pid" || rt_rc=$?
+  kill "$rt_watchdog" 2>/dev/null || true
+  wait "$rt_watchdog" 2>/dev/null || true
+  return "$rt_rc"
+}
+
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PATCH_DIR=${KOTAUI_SINGBOX_PATCH_DIR:-}
 if [ -z "$PATCH_DIR" ]; then
@@ -56,7 +81,15 @@ prepare_go_cache
 # sing-box 源码体积不小；Alpine 的 /var/tmp 常为 tmpfs，clone 到内存盘可能写满。
 # 工作目录放到 $HOME 下的磁盘目录。
 WORKDIR=$(mktemp -d "${HOME:-/root}/kotaui-build-work.XXXXXX")
-trap 'rm -rf "$WORKDIR"' EXIT INT TERM
+# 失败/中断时清掉工作目录和未替换的 .new 产物，不留残留。
+cleanup_build(){
+  case "$WORKDIR" in */kotaui-build-work.*) rm -rf "$WORKDIR";; esac
+  rm -f "$DESTINATION.new"
+}
+trap 'cleanup_build' EXIT
+trap 'cleanup_build; exit 130' INT
+trap 'cleanup_build; exit 143' TERM
+trap 'cleanup_build; exit 129' HUP
 
 command -v git >/dev/null 2>&1 || { printf '%s\n' '未找到 git，无法构建兼容 sing-box 核心。' >&2; exit 1; }
 command -v "$GO_BIN" >/dev/null 2>&1 || { printf '%s\n' '未找到 Go，无法构建兼容 sing-box 核心。' >&2; exit 1; }
@@ -68,7 +101,7 @@ if [ -n "${KOTAUI_SINGBOX_STATS_CORE:-}" ]; then
   install -m 755 "$KOTAUI_SINGBOX_STATS_CORE" "$CANDIDATE"
 else
   printf '正在构建带用户流量统计的 sing-box 兼容核心（%s）…\n' "$VERSION"
-  git clone --depth=1 --branch "$VERSION" "$SOURCE_URL" "$WORKDIR/source" >/dev/null 2>&1
+  GIT_TERMINAL_PROMPT=0 run_timeout 600 git clone --depth=1 --branch "$VERSION" "$SOURCE_URL" "$WORKDIR/source" >/dev/null 2>&1
   # KotaUI 补丁（service/patches/）：连接关闭时写网站排行记录。补丁打不上
   # 就直接失败，绝不静默编一个没补丁的核心，否则面板写出的配置无法校验。
   if [ -z "$PATCH_DIR" ] || [ ! -d "$PATCH_DIR" ]; then

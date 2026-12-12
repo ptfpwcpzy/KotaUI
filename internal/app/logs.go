@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 func (a *App) logs(w http.ResponseWriter, r *http.Request) {
@@ -35,7 +37,9 @@ func (a *App) readLogs(name string) (string, error) {
 	}
 	if name == "update" {
 		if hasSystemd() {
-			output, err := exec.Command("journalctl", "-u", "kota-update", "-n", "160", "--no-pager", "-o", "short-iso").CombinedOutput()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			output, err := exec.CommandContext(ctx, "journalctl", "-u", "kota-update", "-n", "160", "--no-pager", "-o", "short-iso").CombinedOutput()
+			cancel()
 			if err != nil && len(output) == 0 {
 				return "", err
 			}
@@ -52,7 +56,9 @@ func (a *App) readLogs(name string) (string, error) {
 		unit = "kotaui-singbox"
 	}
 	if hasSystemd() {
-		output, err := exec.Command("journalctl", "-u", unit, "-n", "100", "--no-pager", "-o", "short-iso").CombinedOutput()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		output, err := exec.CommandContext(ctx, "journalctl", "-u", unit, "-n", "100", "--no-pager", "-o", "short-iso").CombinedOutput()
+		cancel()
 		if err != nil && len(output) == 0 {
 			return "", err
 		}

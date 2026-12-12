@@ -1,11 +1,13 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/ptfpwcpzy/KotaUI/internal/config"
 	"github.com/ptfpwcpzy/KotaUI/internal/proxy"
@@ -28,7 +30,9 @@ func writeAndValidateConfig(state config.State, runtime config.Runtime) error {
 		return err
 	}
 	if filePresent(runtime.SingBoxBin) {
-		output, err := exec.Command(runtime.SingBoxBin, "check", "-c", staging).CombinedOutput()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		output, err := exec.CommandContext(ctx, runtime.SingBoxBin, "check", "-c", staging).CombinedOutput()
+		cancel()
 		if err != nil {
 			return fmt.Errorf("sing-box 配置校验失败：%s", strings.TrimSpace(string(output)))
 		}

@@ -541,8 +541,14 @@ func siteServiceByID(id string) *siteService {
 const (
 	siteLedgerRetentionDays = 31
 	siteRecordsMaxBytes     = 16 << 20
-	siteAggregateMinGap     = 5 * time.Second
-	siteCleanupMinGap       = time.Hour
+	// siteRecordsChunkBytes 是单次聚合最多读入内存的记录字节数：
+	// 记录文件再大也分块消费，不整文件读入防 OOM。
+	siteRecordsChunkBytes = 8 << 20
+	// siteRecordsMaxChunks 是一次聚合最多连吃的块数：内存按块封顶，
+	// 总量也封顶（32MiB），超出的留到下次聚合。
+	siteRecordsMaxChunks = 4
+	siteAggregateMinGap  = 5 * time.Second
+	siteCleanupMinGap    = time.Hour
 )
 
 var (
@@ -610,19 +616,31 @@ func aggregateSiteRecords(dataDir, relayUsername, ownDomain string, force, siteD
 }
 
 func aggregateSiteRecordsOnce(dataDir, relayUsername, ownDomain string, now time.Time, siteDetailEnabled bool) error {
+	for chunk := 0; chunk < siteRecordsMaxChunks; chunk++ {
+		done, err := aggregateSiteRecordsChunk(dataDir, relayUsername, ownDomain, now, siteDetailEnabled)
+		if err != nil || done {
+			return err
+		}
+	}
+	return nil
+}
+
+// aggregateSiteRecordsChunk 消费一块记录，返回是否已消费到文件末尾
+// （或只剩未写完的半行）。
+func aggregateSiteRecordsChunk(dataDir, relayUsername, ownDomain string, now time.Time, siteDetailEnabled bool) (bool, error) {
 	maybeCleanupSiteLedgers(dataDir, now)
 	recordsPath := proxy.SiteRecordsPath(dataDir)
 	info, err := os.Stat(recordsPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			return true, nil
 		}
-		return err
+		return false, err
 	}
 	size := info.Size()
 	offset, err := readSiteOffset(dataDir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if offset < 0 {
 		offset = size
@@ -632,23 +650,34 @@ func aggregateSiteRecordsOnce(dataDir, relayUsername, ownDomain string, now time
 		offset = 0
 	}
 	if offset == size {
-		return nil
+		return true, nil
 	}
-	raw, err := readSiteRecordsRange(recordsPath, offset, size)
+	// 分块读：一次最多消费 siteRecordsChunkBytes，剩下的下次再聚合，
+	// 记录文件异常膨胀时也不会整文件读入内存。
+	readEnd := size
+	if readEnd-offset > siteRecordsChunkBytes {
+		readEnd = offset + siteRecordsChunkBytes
+	}
+	raw, err := readSiteRecordsRange(recordsPath, offset, readEnd)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// 只处理以换行结尾的完整行：最后一行可能正在被核心写入，
 	// 留到下次再读，不丢也不重。
 	lastNewline := bytes.LastIndexByte(raw, '\n')
 	if lastNewline < 0 {
-		return nil
+		if readEnd < size {
+			// 一整块里没有换行：单行长到离谱，宁可报错停在这里，
+			// 也不把半行当完整记录推进偏移。
+			return false, fmt.Errorf("网站记录单行超过 %d 字节，已停止聚合", siteRecordsChunkBytes)
+		}
+		return true, nil
 	}
 	complete := raw[:lastNewline+1]
 	newOffset := offset + int64(len(complete))
 	if !siteDetailEnabled {
 		// 关闭时不解析、不写账本，只排空到最后一个完整换行。
-		return advanceSiteOffset(dataDir, recordsPath, size, newOffset)
+		return newOffset == size, advanceSiteOffset(dataDir, recordsPath, size, newOffset)
 	}
 	type parsedRecord struct {
 		record siteRecord
@@ -666,6 +695,14 @@ func aggregateSiteRecordsOnce(dataDir, relayUsername, ownDomain string, now time
 		if err := json.Unmarshal(line, &record); err != nil {
 			continue
 		}
+		if record.Upload < 0 || record.Download < 0 {
+			log.Printf("跳过网站记录：流量为负 user=%q upload=%d download=%d", record.User, record.Upload, record.Download)
+			continue
+		}
+		if record.End <= 0 || record.End < record.Start || record.End > now.Unix()+86400 {
+			log.Printf("跳过网站记录：结束时间异常 user=%q start=%d end=%d", record.User, record.Start, record.End)
+			continue
+		}
 		if record.User == "" || record.Upload+record.Download == 0 {
 			continue
 		}
@@ -679,6 +716,11 @@ func aggregateSiteRecordsOnce(dataDir, relayUsername, ownDomain string, now time
 			}
 		}
 		records = append(records, parsedRecord{record: record, key: key})
+	}
+	if err := scanner.Err(); err != nil {
+		// 扫描中途出错（单行超限等）：整块不算数，不写账本、
+		// 不推进偏移，下次重试同一块，避免静默丢记录。
+		return false, fmt.Errorf("扫描网站记录失败：%w", err)
 	}
 	ledgers := map[string]*daySiteLedger{}
 	getTotals := func(day, user, key string) (*siteTotals, error) {
@@ -705,14 +747,16 @@ func aggregateSiteRecordsOnce(dataDir, relayUsername, ownDomain string, now time
 	}
 	// 时长只保留保留期内的日期：超长连接切出的过旧片段直接丢弃，
 	// 不写马上会被清理的账本。
-	cutoff := now.In(config.PanelLocation).AddDate(0, 0, -(siteLedgerRetentionDays - 1)).Format("2006-01-02")
+	cutoffDay := now.In(config.PanelLocation).AddDate(0, 0, -(siteLedgerRetentionDays - 1))
+	cutoff := cutoffDay.Format("2006-01-02")
+	cutoffStart := time.Date(cutoffDay.Year(), cutoffDay.Month(), cutoffDay.Day(), 0, 0, 0, 0, config.PanelLocation).Unix()
 	for _, parsed := range records {
 		record := parsed.record
 		// 流量字节仍按连接结束日（上海时区）归属，保持现状。
 		endDay := time.Unix(record.End, 0).In(config.PanelLocation).Format("2006-01-02")
 		totals, err := getTotals(endDay, record.User, parsed.key)
 		if err != nil {
-			return err
+			return false, err
 		}
 		totals.Upload += record.Upload
 		totals.Download += record.Download
@@ -721,7 +765,12 @@ func aggregateSiteRecordsOnce(dataDir, relayUsername, ownDomain string, now time
 		if record.Start <= 0 || record.End <= record.Start {
 			continue
 		}
-		for segmentStart := record.Start; segmentStart < record.End; {
+		// 超长连接只切保留期内的部分，避免按天循环几十年。
+		segmentStart := record.Start
+		if segmentStart < cutoffStart {
+			segmentStart = cutoffStart
+		}
+		for segmentStart < record.End {
 			moment := time.Unix(segmentStart, 0).In(config.PanelLocation)
 			dayStart := time.Date(moment.Year(), moment.Month(), moment.Day(), 0, 0, 0, 0, config.PanelLocation)
 			segmentEnd := dayStart.AddDate(0, 0, 1).Unix()
@@ -731,7 +780,7 @@ func aggregateSiteRecordsOnce(dataDir, relayUsername, ownDomain string, now time
 			if day := dayStart.Format("2006-01-02"); day >= cutoff {
 				dayTotals, err := getTotals(day, record.User, parsed.key)
 				if err != nil {
-					return err
+					return false, err
 				}
 				dayTotals.addInterval(dayStart.Unix(), segmentStart, segmentEnd)
 			}
@@ -741,13 +790,13 @@ func aggregateSiteRecordsOnce(dataDir, relayUsername, ownDomain string, now time
 	for day, ledger := range ledgers {
 		body, err := json.Marshal(ledger)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if err := writeFileAtomic(siteLedgerDayPath(dataDir, day), body, 0600); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return advanceSiteOffset(dataDir, recordsPath, size, newOffset)
+	return newOffset == size, advanceSiteOffset(dataDir, recordsPath, size, newOffset)
 }
 
 // advanceSiteOffset 推进记录消费偏移；记录文件已全部消费且过大时截断

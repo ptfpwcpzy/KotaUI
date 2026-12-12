@@ -200,5 +200,3 @@ func readCPUStat() (uint64, uint64, bool) {
 	}
 	return total, idle, true
 }
-
-func NowUnix() int64 { return time.Now().Unix() }

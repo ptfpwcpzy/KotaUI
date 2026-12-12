@@ -13,12 +13,39 @@ if [ -r "$CONTEXT_FILE" ]; then . "$CONTEXT_FILE"; UPDATE_RUN_ID="${KOTAUI_UPDAT
 case "$UPDATE_RUN_ID" in ''|*[!0-9]*) UPDATE_RUN_ID="";; esac
 write_status(){ temporary="$STATUS_FILE.tmp.$$"; printf '{"runId":"%s","state":"%s","message":"%s","updatedAt":%s}\n' "$UPDATE_RUN_ID" "$1" "$2" "$(date +%s)" > "$temporary" && mv -f "$temporary" "$STATUS_FILE"; }
 completed=0
+child_pid=''
+# 收到 INT/TERM/HUP 时把信号转发给 kota 子进程，等它完成回滚清理，
+# 写 failed 状态后以 128+信号号退出。kota 放后台 + wait：前台等待时
+# dash 要等子进程结束才执行 trap，后台 wait 才能立刻响应。
+# handler 里先忽略信号，防止终端/systemd 给进程组发的同一信号二次打断清理。
+on_signal(){
+  trap '' INT TERM HUP
+  if [ -n "$child_pid" ]; then
+    kill -"$1" "$child_pid" 2>/dev/null || true
+    wait "$child_pid" 2>/dev/null || true
+    child_pid=''
+  fi
+  if [ "$completed" -ne 1 ]; then
+    write_status failed '更新任务被中断，已恢复旧版本，请查看更新日志后重试。'
+    printf '[%s] 更新任务被信号 %s 中断\n' "$(date -Iseconds)" "$1" >> "$LOG_FILE"
+  fi
+  exit "$2"
+}
+trap 'on_signal INT 130' INT
+trap 'on_signal TERM 143' TERM
+trap 'on_signal HUP 129' HUP
 trap 'if [ "$completed" -ne 1 ]; then write_status failed "更新任务异常结束，请查看更新日志后重试。"; fi' EXIT
 write_status running '正在准备独立更新任务…'
 printf '\n[%s] 开始独立更新任务\n' "$(date -Iseconds)" >> "$LOG_FILE"
 
 write_status running '正在下载最新项目源码…'
-if KOTAUI_PANEL_UPDATE=1 KOTAUI_UPDATE_RUN_ID="$UPDATE_RUN_ID" "$KOTA_BIN" update --yes >> "$LOG_FILE" 2>&1; then
+KOTAUI_PANEL_UPDATE=1 KOTAUI_UPDATE_RUN_ID="$UPDATE_RUN_ID" "$KOTA_BIN" update --yes >> "$LOG_FILE" 2>&1 &
+child_pid=$!
+rc=0
+wait "$child_pid" || rc=$?
+child_pid=''
+trap - INT TERM HUP
+if [ "$rc" -eq 0 ]; then
 	write_status success '更新完成，面板与核心正在恢复。'
 	completed=1
   printf '[%s] 更新任务完成\n' "$(date -Iseconds)" >> "$LOG_FILE"

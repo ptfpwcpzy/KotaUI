@@ -50,10 +50,10 @@ unshare --user --map-root-user --mount --pid --fork --mount-proc /bin/sh -c '
 	test -x /opt/kotaui/sing-box-v2ray
 	test -x /usr/local/lib/kotaui/kotaui-wait-singbox-config
     test -f /var/lib/kotaui/runtime.env
-    grep -q KOTAUI_PANEL_PORT=1989 /var/lib/kotaui/runtime.env
-    grep -q KOTAUI_PANEL_PATH=/ptf /var/lib/kotaui/runtime.env
-    grep -q KOTAUI_CERT_TYPE=$EXPECTED_CERT_TYPE /var/lib/kotaui/runtime.env
-    grep -q KOTAUI_SINGBOX_BIN=/opt/kotaui/sing-box-v2ray /var/lib/kotaui/runtime.env
+    grep -q "KOTAUI_PANEL_PORT='1989'" /var/lib/kotaui/runtime.env
+    grep -q "KOTAUI_PANEL_PATH='/ptf'" /var/lib/kotaui/runtime.env
+    grep -q "KOTAUI_CERT_TYPE='$EXPECTED_CERT_TYPE'" /var/lib/kotaui/runtime.env
+    grep -q "KOTAUI_SINGBOX_BIN='/opt/kotaui/sing-box-v2ray'" /var/lib/kotaui/runtime.env
     grep -q KOTAUI_RUNTIME_ENV /etc/init.d/kotaui
     grep -q KOTAUI_RUNTIME_ENV /etc/init.d/kotaui-singbox
 	rc-service kotaui status

@@ -84,7 +84,8 @@ func New(runtime config.Runtime) (*App, error) {
 	keyHash := sha256.Sum256([]byte(runtime.AdminPassword + "|" + runtime.DataDir))
 	// Keep the monotonic clock reading from time.Now(); converting to UTC strips
 	// it, which would make panel uptime jump when the system wall clock changes.
-	return &App{runtime: runtime, store: s, key: keyHash[:], trafficSyncInterval: 15 * time.Second, pings: newPingManager(runtime.DataDir), startedAt: time.Now(), sniProbe: probeSNI, loginFails: map[string]loginAttempt{}, shaper: newTrafficShaper()}, nil
+	now := time.Now()
+	return &App{runtime: runtime, store: s, key: keyHash[:], trafficSyncInterval: 15 * time.Second, pings: newPingManager(runtime.DataDir), startedAt: now, sniProbe: probeSNI, loginFails: map[string]loginAttempt{}, shaper: newTrafficShaper()}, nil
 }
 
 func (a *App) Handler() http.Handler {
@@ -219,6 +220,9 @@ func withSecurityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		if r.TLS != nil {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		next.ServeHTTP(w, r)
 	})
 }

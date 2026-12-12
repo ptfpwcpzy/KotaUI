@@ -34,6 +34,7 @@ func TestTerminalRunsCommandsAndExits(t *testing.T) {
 	header := http.Header{}
 	c := login(t, a)
 	header.Set("Cookie", c.Name+"="+c.Value)
+	header.Set("Origin", srv.URL)
 	conn, _, err := websocket.DefaultDialer.Dial(terminalWSURL(srv), header)
 	if err != nil {
 		t.Fatalf("dial terminal: %v", err)
@@ -81,5 +82,56 @@ func TestTerminalRunsCommandsAndExits(t *testing.T) {
 	}
 	if !strings.Contains(got.String(), "[终端已退出]") {
 		t.Fatalf("expected exit notice, got %q", got.String())
+	}
+}
+
+func TestTerminalCheckOrigin(t *testing.T) {
+	cases := []struct {
+		name   string
+		host   string
+		origin string
+		want   bool
+	}{
+		{"同源", "panel.example.test:1989", "http://panel.example.test:1989", true},
+		{"跨站", "panel.example.test:1989", "http://evil.example.test", false},
+		{"端口不同", "panel.example.test:1989", "http://panel.example.test:9999", false},
+		{"无 Origin", "panel.example.test:1989", "", false},
+		{"Origin 损坏", "panel.example.test:1989", "://bad", false},
+		{"https 打 http 面板", "panel.example.test:1989", "https://panel.example.test:1989", false},
+	}
+	for _, c := range cases {
+		r := httptest.NewRequest(http.MethodGet, "/api/terminal", nil)
+		r.Host = c.host
+		if c.origin != "" {
+			r.Header.Set("Origin", c.origin)
+		}
+		if got := terminalCheckOrigin(r); got != c.want {
+			t.Errorf("%s: terminalCheckOrigin = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestTerminalRejectsCrossOrigin(t *testing.T) {
+	a := testApp(t)
+	srv := httptest.NewServer(a.Handler())
+	defer srv.Close()
+	header := http.Header{}
+	c := login(t, a)
+	header.Set("Cookie", c.Name+"="+c.Value)
+	header.Set("Origin", "http://evil.example.test")
+	_, resp, err := websocket.DefaultDialer.Dial(terminalWSURL(srv), header)
+	if err == nil {
+		t.Fatal("cross-origin dial must fail")
+	}
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403, got %v", resp)
+	}
+}
+
+func TestClampTerminalSize(t *testing.T) {
+	for value, want := range map[int]uint16{-5: 1, 0: 1, 1: 1, 80: 80, 1000: 1000, 1001: 1000, 70000: 1000} {
+		if got := clampTerminalSize(value); got != want {
+			t.Errorf("clampTerminalSize(%d) = %d, want %d", value, got, want)
+		}
 	}
 }

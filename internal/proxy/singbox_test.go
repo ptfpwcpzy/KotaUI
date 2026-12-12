@@ -440,3 +440,18 @@ func TestWriteAddsDomainAndBitTorrentBlockRules(t *testing.T) {
 		t.Fatalf("BT block rule = %#v", decoded.Route.Rules[2])
 	}
 }
+
+// 没有可用节点时订阅返回不可用，而不是空链接冒充成功。
+func TestSubscriptionNoLinksUnavailable(t *testing.T) {
+	state := config.DefaultState("example.test")
+	state.Inbounds = []config.Inbound{{ID: "hy2", Name: "hy2", Type: "hysteria2", Enabled: false, Port: 24443}}
+	state.Clients = []config.Client{{Username: "alice", InboundIDs: []string{"hy2"}, Credentials: map[string]string{"hy2": "client-secret"}}}
+	if link, ok := Subscription(state, config.Runtime{Domain: "example.test"}, "alice"); ok || link != "" {
+		t.Fatalf("disabled inbound subscription = %q, %v; want unavailable", link, ok)
+	}
+	state.Clients[0].Credentials = map[string]string{}
+	state.Inbounds[0].Enabled = true
+	if link, ok := Subscription(state, config.Runtime{Domain: "example.test"}, "alice"); ok || link != "" {
+		t.Fatalf("missing credential subscription = %q, %v; want unavailable", link, ok)
+	}
+}

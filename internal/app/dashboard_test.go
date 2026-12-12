@@ -90,7 +90,7 @@ func TestWeekSiteDomainOpensSite(t *testing.T) {
 	html := string(raw)
 	for _, want := range []string{
 		`<a class="week-site-dm" href="https://${esc(s.domain)}" target="_blank" rel="noopener" title="点击打开">${esc(s.domain)}</a>`,
-		".week-site-dm{display:block;font-size:12px;color:var(--muted);font-weight:400;text-decoration:none}",
+		".week-site-dm{display:block;font-size:13px;color:var(--muted);font-weight:400;text-decoration:none}",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("web/index.html missing %q", want)

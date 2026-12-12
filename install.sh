@@ -97,7 +97,46 @@ print_banner(){
 # ---------------- 步骤 / 任务 ----------------
 clear_screen(){ command -v clear >/dev/null 2>&1 && clear || printf '\033c'; }
 fail(){ printf '  %s✗ %s%s\n' "$C_RED" "$1" "$C_RST" >&2; exit 1; }
-ask(){ printf '%s' "$1" >&2; IFS= read -r answer || true; printf '%s' "$answer"; }
+ask(){
+  printf '%s' "$1" >&2
+  answer=''
+  # 读到 EOF（管道输入耗尽/终端关闭）直接失败，不能返回空串让上层无限循环重问。
+  if ! IFS= read -r answer && [ -z "$answer" ]; then
+    fail '输入已结束，安装取消。'
+  fi
+  printf '%s' "$answer"
+}
+
+# 单引号转义一个值，写进 runtime.env / conf.d 时用（shell 和面板解析器都认）。
+sq(){ printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+# rm -rf 前的路径守卫：空、/、.、.. 一律拒绝。
+path_guard_ok(){ case "$1" in ''|/|.|..) return 1;; *) return 0;; esac; }
+
+# 带超时的命令执行：有 timeout 命令就用它；没有（部分 BusyBox 构建）
+# 用后台看门狗兜底，避免 git clone 网络挂死时无限等下去。
+run_timeout(){
+  rt_secs=$1; shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$rt_secs" "$@"
+    return $?
+  fi
+  "$@" &
+  rt_pid=$!
+  ( trap 'kill "$rt_wpid" 2>/dev/null; exit 0' TERM
+    sleep "$rt_secs" & rt_wpid=$!
+    wait "$rt_wpid" 2>/dev/null
+    kill -TERM "$rt_pid" 2>/dev/null
+    sleep 5 & rt_wpid=$!
+    wait "$rt_wpid" 2>/dev/null
+    kill -KILL "$rt_pid" 2>/dev/null ) &
+  rt_watchdog=$!
+  rt_rc=0
+  wait "$rt_pid" || rt_rc=$?
+  kill "$rt_watchdog" 2>/dev/null || true
+  wait "$rt_watchdog" 2>/dev/null || true
+  return "$rt_rc"
+}
 
 # 交互式步骤：开始 / 完成（含结果摘要）
 istep(){ printf '\n  %s→%s %s%s %s%s\n' "$C_CYAN" "$C_RST" "$C_BOLD" "$1" "$2" "$C_RST" >&2; }
@@ -207,6 +246,12 @@ GO_VERSION=${KOTAUI_GO_VERSION:-go1.26.12}
 GO_TOOLCHAIN_DIR=${KOTAUI_GO_TOOLCHAIN_DIR:-$PREFIX/go}
 
 [ "$(id -u)" -eq 0 ] || { printf '%s\n' '请使用 root 身份运行安装器。' >&2; exit 1; }
+export GIT_TERMINAL_PROMPT=0
+# 后面有多处 rm -rf "$PREFIX/..."，路径为空或 / 时直接拒绝。
+path_guard_ok "$PREFIX" || fail "安装目录不安全：PREFIX=$PREFIX"
+path_guard_ok "$DATA_DIR" || fail "数据目录不安全：DATA_DIR=$DATA_DIR"
+path_guard_ok "$BIN_DIR" || fail "命令目录不安全：BIN_DIR=$BIN_DIR"
+path_guard_ok "$GO_TOOLCHAIN_DIR" || fail "Go 工具链目录不安全：$GO_TOOLCHAIN_DIR"
 
 welcome(){
   clear_screen
@@ -225,6 +270,68 @@ welcome(){
 validate_port(){ case "$1" in ''|*[!0-9]*) return 1;; esac; [ "$1" -ge 1024 ] && [ "$1" -le 65535 ]; }
 validate_path(){ case "$1" in ''|*[!A-Za-z0-9_-]*) return 1;; esac; [ "${#1}" -le 48 ]; }
 
+# 域名校验：标签字母/数字/连字符、不以连字符开头结尾、至少一个点、
+# 顶级域不是纯数字（那是 IP 不是域名）。证书申请前拦住明显写错的值，
+# 也避免特殊字符拼进证书路径和 runtime.env。
+valid_domain(){
+  case "$1" in ''|.*|*.|*..*|*[!A-Za-z0-9.-]*) return 1;; esac
+  case "$1" in *.*) ;; *) return 1;; esac
+  [ "${#1}" -le 253 ] || return 1
+  vd_rest=$1
+  while :; do
+    case "$vd_rest" in
+      *.*) vd_label=${vd_rest%%.*}; vd_rest=${vd_rest#*.};;
+      *) vd_label=$vd_rest; vd_rest='';;
+    esac
+    case "$vd_label" in ''|-*|*-) return 1;; esac
+    [ "${#vd_label}" -le 63 ] || return 1
+    [ -n "$vd_rest" ] || break
+  done
+  vd_tld=${1##*.}
+  case "$vd_tld" in *[!0-9]*) ;; *) return 1;; esac
+  [ "${#vd_tld}" -ge 2 ]
+}
+
+valid_ipv4(){
+  case "$1" in ''|*[!0-9.]*|.*|*.|*..*) return 1;; esac
+  vi_rest=$1; vi_count=0
+  while :; do
+    case "$vi_rest" in
+      *.*) vi_octet=${vi_rest%%.*}; vi_rest=${vi_rest#*.};;
+      *) vi_octet=$vi_rest; vi_rest='';;
+    esac
+    case "$vi_octet" in ''|*[!0-9]*) return 1;; esac
+    [ "${#vi_octet}" -le 3 ] || return 1
+    # 去掉前导零再比大小，避免八进制误读和超长数字。
+    vi_num=$(printf '%s' "$vi_octet" | sed 's/^0*//')
+    vi_num=${vi_num:-0}
+    [ "$vi_num" -le 255 ] || return 1
+    vi_count=$((vi_count + 1))
+    [ -n "$vi_rest" ] || break
+  done
+  [ "$vi_count" -eq 4 ]
+}
+
+valid_ip(){
+  case "$1" in
+    *:*)
+      # IPv6 基本校验：只允许十六进制、冒号和内嵌 IPv4 的点，
+      # 不许 :::、不许单个冒号开头/结尾。
+      case "$1" in *[!0-9A-Fa-f:.]*|*:::*) return 1;; esac
+      case "$1" in ::*|*::) ;; :*|*:) return 1;; esac
+      return 0
+      ;;
+    *) valid_ipv4 "$1";;
+  esac
+}
+
+valid_email(){
+  case "$1" in *@*@*|@*|*@) return 1;; *@*) ;; *) return 1;; esac
+  ve_local=${1%@*}; ve_domain=${1#*@}
+  case "$ve_local" in ''|*[!A-Za-z0-9._%+-]*) return 1;; esac
+  valid_domain "$ve_domain"
+}
+
 go_meets_requirement(){
 	output=$("$1" version 2>/dev/null || true)
 	minor=$(printf '%s' "$output" | sed -n 's/.* go1\.\([0-9][0-9]*\)\..*/\1/p')
@@ -240,22 +347,39 @@ prepare_go_toolchain(){
 		aarch64|arm64) GO_ARCH=arm64; GO_SHA256=f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428;;
 		*) fail "当前 CPU 架构 $(uname -m) 未提供受控 Go 工具链。";;
 	esac
+	command -v curl >/dev/null 2>&1 || fail '未找到 curl，无法下载 Go 工具链。'
 	command -v sha256sum >/dev/null 2>&1 || fail '未找到 sha256sum，无法校验 Go 工具链。'
+	command -v tar >/dev/null 2>&1 || fail '未找到 tar，无法解压 Go 工具链。'
 	archive=$(mktemp)
 	installed=0
-	if task "下载 Go ${GO_VERSION} 工具链" curl -fsSL --retry 3 --connect-timeout 10 "https://go.dev/dl/${GO_VERSION}.linux-${GO_ARCH}.tar.gz" -o "$archive" && printf '%s  %s\n' "$GO_SHA256" "$archive" | sha256sum -c - >/dev/null; then
+	if task "下载 Go ${GO_VERSION} 工具链" curl -fsSL --retry 3 --connect-timeout 10 --max-time 600 "https://go.dev/dl/${GO_VERSION}.linux-${GO_ARCH}.tar.gz" -o "$archive" && printf '%s  %s\n' "$GO_SHA256" "$archive" | sha256sum -c - >/dev/null; then
 		installed=1
-	elif task "下载 Go ${GO_VERSION} 工具链（备用源）" curl -fsSL --retry 3 --connect-timeout 10 "https://dl.google.com/go/${GO_VERSION}.linux-${GO_ARCH}.tar.gz" -o "$archive" && printf '%s  %s\n' "$GO_SHA256" "$archive" | sha256sum -c - >/dev/null; then
+	elif task "下载 Go ${GO_VERSION} 工具链（备用源）" curl -fsSL --retry 3 --connect-timeout 10 --max-time 600 "https://dl.google.com/go/${GO_VERSION}.linux-${GO_ARCH}.tar.gz" -o "$archive" && printf '%s  %s\n' "$GO_SHA256" "$archive" | sha256sum -c - >/dev/null; then
 		installed=1
 	fi
 	if [ "$installed" = 1 ]; then
 		parent=$(dirname "$GO_TOOLCHAIN_DIR")
 		install -d -m 755 "$parent"
-		rm -rf "$GO_TOOLCHAIN_DIR" "$parent/go"
-		task "解压 Go 工具链" tar -C "$parent" -xzf "$archive" \
-			|| { rm -f "$archive"; fail '解压 Go 工具链失败。'; }
+		# 先解压到临时目录并校验 go version，确认可用才替换旧目录；
+		# 解压/校验失败时旧工具链原样保留，不先删旧 Go。
+		go_tmp=$(mktemp -d "$parent/.go-new.XXXXXX")
+		if ! task "解压 Go 工具链" tar -C "$go_tmp" -xzf "$archive" \
+			|| [ ! -x "$go_tmp/go/bin/go" ] || ! go_meets_requirement "$go_tmp/go/bin/go"; then
+			case "$go_tmp" in "$parent"/.go-new.*) rm -rf "$go_tmp";; esac
+			rm -f "$archive"
+			fail 'Go 工具链解压或版本校验失败，保留旧工具链。'
+		fi
 		rm -f "$archive"
-		if [ "$GO_TOOLCHAIN_DIR" != "$parent/go" ]; then mv "$parent/go" "$GO_TOOLCHAIN_DIR"; fi
+		go_old="$parent/.go-old.$$"
+		case "$go_old" in "$parent"/.go-old.*) rm -rf "$go_old";; esac
+		if [ -e "$GO_TOOLCHAIN_DIR" ]; then mv "$GO_TOOLCHAIN_DIR" "$go_old"; fi
+		if ! mv "$go_tmp/go" "$GO_TOOLCHAIN_DIR"; then
+			if [ -e "$go_old" ]; then mv "$go_old" "$GO_TOOLCHAIN_DIR" || true; fi
+			case "$go_tmp" in "$parent"/.go-new.*) rm -rf "$go_tmp";; esac
+			fail '替换 Go 工具链失败，已恢复旧工具链。'
+		fi
+		rmdir "$go_tmp" 2>/dev/null || true
+		case "$go_old" in "$parent"/.go-old.*) rm -rf "$go_old";; esac
 		GO_BIN="$GO_TOOLCHAIN_DIR/bin/go"
 		go_meets_requirement "$GO_BIN" || fail 'Go 工具链版本不符合项目要求。'
 		sub_ok "Go 工具链 ${GO_VERSION} 就绪。"
@@ -281,27 +405,76 @@ prebuilt_arch(){
   esac
 }
 
+# 替换前按清单检查全部必需文件存在，且新脚本 sh -n 语法预检通过；
+# 缺任何一个都不能开始替换，否则会装出一套半新半旧的文件。
+check_update_files(){
+  cf_dir=$1
+  # 第二个参数为 1 时只查脚本/服务文件（源码安装时二进制还没编译）。
+  if [ "${2:-0}" != 1 ]; then
+    [ -x "$cf_dir/kotaui" ] && [ -x "$cf_dir/sing-box-v2ray" ] || return 1
+  fi
+  for cf_f in service/kota service/kota-cert-renew service/kota-autoupdate \
+    service/kota-build-singbox-stats service/kotaui-update-run \
+    service/kotaui-wait-singbox-config service/kotaui.service \
+    service/kotaui-singbox.service service/kota-update.service \
+    service/kota-cert-renew.service service/kota-cert-renew.timer \
+    service/kotaui.openrc service/kotaui-singbox.openrc; do
+    [ -f "$cf_dir/$cf_f" ] || return 1
+  done
+  cf_patch=0
+  for cf_f in "$cf_dir/service/patches/"*.patch; do
+    if [ -f "$cf_f" ]; then cf_patch=1; fi
+  done
+  [ "$cf_patch" = 1 ] || return 1
+  for cf_f in service/kota service/kota-cert-renew service/kota-autoupdate \
+    service/kota-build-singbox-stats service/kotaui-update-run \
+    service/kotaui-wait-singbox-config service/kotaui.openrc \
+    service/kotaui-singbox.openrc; do
+    sh -n "$cf_dir/$cf_f" 2>/dev/null || return 1
+  done
+  return 0
+}
+
 # download_prebuilt <包所在目录URL> <解包目录> [期望commit]
 download_prebuilt(){
   dl_url=$1; dl_dest=$2; dl_expect=${3:-}
   dl_arch=$(prebuilt_arch) || return 1
   command -v curl >/dev/null 2>&1 || return 1
   command -v sha256sum >/dev/null 2>&1 || return 1
+  command -v tar >/dev/null 2>&1 || return 1
   dl_pkg="kotaui-linux-${dl_arch}.tar.gz"
   dl_tmp=$(mktemp -d) || return 1
-  if ! curl -fsSL --retry 2 --connect-timeout 10 "$dl_url/$dl_pkg" -o "$dl_tmp/pkg.tar.gz" 2>/dev/null; then
+  if ! curl -fsSL --retry 2 --connect-timeout 10 --max-time 600 "$dl_url/$dl_pkg" -o "$dl_tmp/pkg.tar.gz" 2>/dev/null; then
     rm -rf "$dl_tmp"; return 1
   fi
-  if ! curl -fsSL --retry 2 --connect-timeout 10 "$dl_url/$dl_pkg.sha256" -o "$dl_tmp/pkg.sha256" 2>/dev/null; then
+  if ! curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 "$dl_url/$dl_pkg.sha256" -o "$dl_tmp/pkg.sha256" 2>/dev/null; then
     rm -rf "$dl_tmp"; return 1
   fi
   dl_want=$(awk 'NR==1{print $1}' "$dl_tmp/pkg.sha256")
   dl_got=$(sha256sum "$dl_tmp/pkg.tar.gz" | cut -d' ' -f1)
-  if [ -z "$dl_want" ] || [ "$dl_want" != "$dl_got" ]; then
+  case "$dl_want" in *[!0-9a-f]*|'') rm -rf "$dl_tmp"; return 1;; esac
+  if [ "${#dl_want}" -ne 64 ] || [ "$dl_want" != "$dl_got" ]; then
+    rm -rf "$dl_tmp"; return 1
+  fi
+  # 解包前拒绝非常规条目：只允许普通文件(-)和目录(d)，symlink/hardlink/
+  # 设备/FIFO 等一律拒绝。tar -tv 首字符是条目类型，GNU tar 与 BusyBox
+  # tar 格式一致。先落文件再查，避免管道掩盖 tar 本身的失败。
+  if ! tar -tvzf "$dl_tmp/pkg.tar.gz" > "$dl_tmp/list.verbose" 2>/dev/null; then
+    rm -rf "$dl_tmp"; return 1
+  fi
+  if grep -vqE '^[-d]' "$dl_tmp/list.verbose"; then
+    rm -rf "$dl_tmp"; return 1
+  fi
+  # BusyBox tar 列表里 hardlink 首字符可能仍是 '-'，但会带 link target
+  # （GNU 显示 " link to "，BusyBox 显示 " -> "），一并拒绝。
+  if grep -Eq ' -> | link to ' "$dl_tmp/list.verbose"; then
     rm -rf "$dl_tmp"; return 1
   fi
   # 包内路径不许有绝对路径或 ..，防解包写到目录外。
-  if tar -tzf "$dl_tmp/pkg.tar.gz" 2>/dev/null | grep -Eq '^/|(^|/)\.\.(/|$)'; then
+  if ! tar -tzf "$dl_tmp/pkg.tar.gz" > "$dl_tmp/list.names" 2>/dev/null; then
+    rm -rf "$dl_tmp"; return 1
+  fi
+  if grep -Eq '^/|(^|/)\.\.(/|$)' "$dl_tmp/list.names"; then
     rm -rf "$dl_tmp"; return 1
   fi
   install -d -m 755 "$dl_dest"
@@ -309,8 +482,8 @@ download_prebuilt(){
     rm -rf "$dl_tmp"; return 1
   fi
   rm -rf "$dl_tmp"
-  [ -x "$dl_dest/kotaui" ] && [ -x "$dl_dest/sing-box-v2ray" ] || return 1
-  [ -f "$dl_dest/service/kota" ] && [ -f "$dl_dest/COMMIT" ] || return 1
+  check_update_files "$dl_dest" || return 1
+  [ -f "$dl_dest/COMMIT" ] || return 1
   [ -s "$dl_dest/core.fingerprint" ] || return 1
   dl_commit=$(tr -d '[:space:]' < "$dl_dest/COMMIT")
   case "$dl_commit" in *[!0-9a-f]*|'') return 1;; esac
@@ -335,13 +508,33 @@ choose_certificate(){
     case "${choice:-1}" in 1) CERT_TYPE=domain;; 2) CERT_TYPE=ip;; *) fail '证书类型无效。';; esac
   fi
   if [ "$CERT_TYPE" = domain ]; then
-    while [ -z "$CERT_SUBJECT" ]; do CERT_SUBJECT=$(ask '    请输入域名： '); [ -n "$CERT_SUBJECT" ] || warn '域名不能为空。'; done
+    if [ -n "$CERT_SUBJECT" ]; then
+      valid_domain "$CERT_SUBJECT" || fail "域名格式无效：$CERT_SUBJECT"
+    else
+      while :; do
+        CERT_SUBJECT=$(ask '    请输入域名： ')
+        if valid_domain "$CERT_SUBJECT"; then break; fi
+        warn '域名格式不对，请输入完整域名，如 panel.example.com。'
+        CERT_SUBJECT=''
+      done
+    fi
   elif [ "$CERT_TYPE" = ip ]; then
     detected=$(curl -4fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)
-    if [ -z "$CERT_SUBJECT" ]; then CERT_SUBJECT=$(ask "    请输入 IP [默认：${detected:-请手动输入}]： "); CERT_SUBJECT=${CERT_SUBJECT:-$detected}; fi
-    [ -n "$CERT_SUBJECT" ] || fail '无法自动识别公网 IP，请手动输入。'
+    if [ -n "$CERT_SUBJECT" ]; then
+      valid_ip "$CERT_SUBJECT" || fail "IP 格式无效：$CERT_SUBJECT"
+    else
+      while :; do
+        CERT_SUBJECT=$(ask "    请输入 IP [默认：${detected:-请手动输入}]： ")
+        CERT_SUBJECT=${CERT_SUBJECT:-$detected}
+        if valid_ip "$CERT_SUBJECT"; then break; fi
+        warn 'IP 格式不对，请输入正确的 IPv4 或 IPv6 地址。'
+        CERT_SUBJECT=''
+      done
+    fi
   else fail '证书类型必须为 domain 或 ip。'; fi
-  if [ -z "$CERT_EMAIL" ]; then
+  if [ -n "$CERT_EMAIL" ]; then
+    valid_email "$CERT_EMAIL" || fail "邮箱格式无效：$CERT_EMAIL"
+  else
     token=$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || true)
     token=${token:-$(date +%s)}
     CERT_EMAIL="kotaui-${token}@gmail.com"
@@ -399,16 +592,17 @@ choose_admin(){
   idone "3/6" "设置管理员账号和密码" "$ADMIN_USER"
 }
 
-# 运行依赖：成品路径下不需要 git 和 Go，只装运行要用的。
+# 运行依赖：成品路径下不需要 Go，但 git 必须装——自动更新靠
+# git ls-remote 判版，成品拿不到时回落源码靠 git clone。
 _install_deps(){
   . /etc/os-release 2>/dev/null || true
   case "${ID:-}" in
     alpine)
-      apk add --no-cache ca-certificates curl certbot openssl iputils python3 py3-pip py3-virtualenv
+      apk add --no-cache ca-certificates curl certbot openssl iputils python3 py3-pip py3-virtualenv git
       ;;
     debian|ubuntu)
       apt-get update -qq
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl certbot openssl iputils-ping python3 python3-venv python3-pip
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl certbot openssl iputils-ping python3 python3-venv python3-pip git
       ;;
   esac
 }
@@ -483,13 +677,16 @@ install_program(){
   fi
   if [ -z "$SOURCE_DIR" ]; then
     task "安装构建依赖" _install_build_deps || fail '安装构建依赖失败。'
+    command -v git >/dev/null 2>&1 || fail '未找到 git，无法获取源码，请先安装 git。'
     SOURCE_DIR=$(mktemp -d); trap 'rm -rf "$SOURCE_DIR"' EXIT
-    task "获取 KotaUI 源码" git clone --depth=1 https://github.com/ptfpwcpzy/KotaUI.git "$SOURCE_DIR" || fail '源码获取失败，请检查网络后重试。'
+    task "获取 KotaUI 源码" run_timeout 300 git clone --depth=1 https://github.com/ptfpwcpzy/KotaUI.git "$SOURCE_DIR" || fail '源码获取失败，请检查网络后重试。'
   fi
+  # 安装任何文件前按清单检查必需文件，并对新脚本做 sh -n 预检。
   if [ "$PREBUILT" = 1 ]; then
-    [ -x "$SOURCE_DIR/kotaui" ] && [ -x "$SOURCE_DIR/sing-box-v2ray" ] || fail '预编译成品不完整。'
+    check_update_files "$SOURCE_DIR" || fail '预编译成品不完整。'
   else
     [ -f "$SOURCE_DIR/go.mod" ] || fail '未找到 KotaUI Go 源码。'
+    check_update_files "$SOURCE_DIR" 1 || fail '源码文件不完整或脚本语法错误。'
   fi
   install -d -m 755 "$PREFIX" "$PREFIX/bin" "$DATA_DIR" "$DATA_DIR/sing-box" /usr/local/lib/kotaui
   install -m 755 "$SOURCE_DIR/service/kotaui-update-run" /usr/local/lib/kotaui/kotaui-update-run
@@ -505,7 +702,8 @@ install_program(){
   if [ "$PREBUILT" = 1 ]; then
     install -m 755 "$SOURCE_DIR/kotaui" "$PREFIX/kotaui"
     install -m 755 "$SOURCE_DIR/sing-box-v2ray" "$PREFIX/sing-box-v2ray"
-    install -m 644 "$SOURCE_DIR/core.fingerprint" "$PREFIX/sing-box-v2ray.fingerprint"
+    install -m 644 "$SOURCE_DIR/core.fingerprint" "$PREFIX/.sing-box-v2ray.fingerprint.tmp.$$"
+    mv -f "$PREFIX/.sing-box-v2ray.fingerprint.tmp.$$" "$PREFIX/sing-box-v2ray.fingerprint"
     sub_ok "面板与核心已安装（预编译成品）。"
   else
     prepare_go_cache
@@ -513,31 +711,39 @@ install_program(){
     task "编译面板" _build_panel || fail '面板编译失败。'
     task "构建流量统计核心" env GOTOOLCHAIN=local KOTAUI_GO_BIN="$GO_BIN" "$PREFIX/bin/kota-build-singbox-stats" "$PREFIX/sing-box-v2ray" || fail '流量统计核心构建失败。'
   fi
-  cat > "$DATA_DIR/runtime.env" <<EOF
-KOTAUI_DATA_DIR=$DATA_DIR
-KOTAUI_LISTEN=0.0.0.0:$PANEL_PORT
-KOTAUI_PANEL_PORT=$PANEL_PORT
-KOTAUI_PANEL_PATH=/$PANEL_PATH
-KOTAUI_SUBSCRIPTION_PORT=1109
-KOTAUI_DOMAIN=$CERT_SUBJECT
-KOTAUI_CERT_TYPE=$CERT_TYPE
-KOTAUI_TLS_CERT=$DATA_DIR/certs/fullchain.pem
-KOTAUI_TLS_KEY=$DATA_DIR/certs/privkey.pem
-KOTAUI_ADMIN_USER='$(printf %s "$ADMIN_USER" | sed "s/'/'\\''/g")'
-KOTAUI_ADMIN_PASSWORD='$(printf %s "$ADMIN_PASSWORD" | sed "s/'/'\\''/g")'
-	KOTAUI_CERTBOT_BIN=$CERTBOT_BIN
-	KOTAUI_GO_BIN=${GO_BIN:-go}
-	KOTAUI_SINGBOX_BIN=$PREFIX/sing-box-v2ray
-KOTAUI_SINGBOX_CONFIG=$DATA_DIR/sing-box/config.json
-KOTAUI_MANAGE_SINGBOX=1
-KOTAUI_STATS_PORT=9090
+  # runtime.env 所有值统一单引号转义；先写 600 临时文件再 mv，
+  # 不留先 644 后 chmod 的窗口，读者也不会看到写一半的配置。
+  tmp_env=$(mktemp "$DATA_DIR/.runtime.env.XXXXXX")
+  chmod 600 "$tmp_env"
+  cat > "$tmp_env" <<EOF
+KOTAUI_DATA_DIR=$(sq "$DATA_DIR")
+KOTAUI_LISTEN=$(sq "0.0.0.0:$PANEL_PORT")
+KOTAUI_PANEL_PORT=$(sq "$PANEL_PORT")
+KOTAUI_PANEL_PATH=$(sq "/$PANEL_PATH")
+KOTAUI_SUBSCRIPTION_PORT='1109'
+KOTAUI_DOMAIN=$(sq "$CERT_SUBJECT")
+KOTAUI_CERT_TYPE=$(sq "$CERT_TYPE")
+KOTAUI_TLS_CERT=$(sq "$DATA_DIR/certs/fullchain.pem")
+KOTAUI_TLS_KEY=$(sq "$DATA_DIR/certs/privkey.pem")
+KOTAUI_ADMIN_USER=$(sq "$ADMIN_USER")
+KOTAUI_ADMIN_PASSWORD=$(sq "$ADMIN_PASSWORD")
+KOTAUI_CERTBOT_BIN=$(sq "$CERTBOT_BIN")
+KOTAUI_GO_BIN=$(sq "${GO_BIN:-go}")
+KOTAUI_SINGBOX_BIN=$(sq "$PREFIX/sing-box-v2ray")
+KOTAUI_SINGBOX_CONFIG=$(sq "$DATA_DIR/sing-box/config.json")
+KOTAUI_MANAGE_SINGBOX='1'
+KOTAUI_STATS_PORT='9090'
 EOF
+  mv -f "$tmp_env" "$DATA_DIR/runtime.env"
   if [ "$PREBUILT" = 1 ]; then
-    printf '%s\n' "$PREBUILT_COMMIT" > "$DATA_DIR/installed.commit"
+    commit_value=$PREBUILT_COMMIT
   else
-    git -C "$SOURCE_DIR" rev-parse HEAD > "$DATA_DIR/installed.commit" 2>/dev/null || true
+    commit_value=$(git -C "$SOURCE_DIR" rev-parse HEAD 2>/dev/null || true)
   fi
-  chmod 600 "$DATA_DIR/runtime.env"
+  if [ -n "$commit_value" ]; then
+    printf '%s\n' "$commit_value" > "$DATA_DIR/.installed.commit.tmp.$$"
+    mv -f "$DATA_DIR/.installed.commit.tmp.$$" "$DATA_DIR/installed.commit"
+  fi
   sub_ok "面板配置已生成。"
 }
 
@@ -547,18 +753,26 @@ _install_services(){
     install -d -m 755 /etc/init.d /etc/conf.d /etc/periodic/daily
 	install -m 755 "$SOURCE_DIR/service/kotaui.openrc" /etc/init.d/kotaui
 	install -m 755 "$SOURCE_DIR/service/kotaui-singbox.openrc" /etc/init.d/kotaui-singbox
-    printf 'KOTAUI_RUNTIME_ENV="%s/runtime.env"\n' "$DATA_DIR" > /etc/conf.d/kotaui
+    printf 'KOTAUI_RUNTIME_ENV=%s\n' "$(sq "$DATA_DIR/runtime.env")" > /etc/conf.d/kotaui
     rm -f /etc/periodic/6hourly/kota-cert-renew
     cp "$BIN_DIR/kota-cert-renew" /etc/periodic/daily/kota-cert-renew; chmod 700 /etc/periodic/daily/kota-cert-renew
     cp "$BIN_DIR/kota-autoupdate" /etc/periodic/daily/kota-autoupdate; chmod 700 /etc/periodic/daily/kota-autoupdate
-    rc-update add kotaui default >/dev/null 2>&1 || true; rc-update add kotaui-singbox default >/dev/null 2>&1 || true; rc-service kotaui restart || true; rc-service kotaui-singbox restart || true
+    # enable/restart 失败必须报错，不能吞掉装出一套没自启的服务。
+    # rc-update 重复 add 可能返回非零，已在 runlevel 里（软链存在）视为成功。
+    rc-update add kotaui default >/dev/null 2>&1 || [ -e /etc/runlevels/default/kotaui ] || return 1
+    rc-update add kotaui-singbox default >/dev/null 2>&1 || [ -e /etc/runlevels/default/kotaui-singbox ] || return 1
+    rc-service kotaui restart || return 1
+    rc-service kotaui-singbox restart || return 1
   else
     install -m 644 "$SOURCE_DIR/service/kotaui.service" /etc/systemd/system/kotaui.service
     install -m 644 "$SOURCE_DIR/service/kotaui-singbox.service" /etc/systemd/system/kotaui-singbox.service
     install -m 644 "$SOURCE_DIR/service/kota-update.service" /etc/systemd/system/kota-update.service
     install -m 644 "$SOURCE_DIR/service/kota-cert-renew.service" /etc/systemd/system/kota-cert-renew.service
 	install -m 644 "$SOURCE_DIR/service/kota-cert-renew.timer" /etc/systemd/system/kota-cert-renew.timer
-    systemctl daemon-reload; systemctl reset-failed kotaui-singbox >/dev/null 2>&1 || true; systemctl enable --now kotaui; systemctl enable --now kotaui-singbox kota-cert-renew.timer
+    systemctl daemon-reload || return 1
+    systemctl reset-failed kotaui-singbox >/dev/null 2>&1 || true
+    systemctl enable --now kotaui || return 1
+    systemctl enable --now kotaui-singbox kota-cert-renew.timer || return 1
   fi
 }
 

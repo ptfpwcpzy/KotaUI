@@ -30,7 +30,7 @@ func (a *App) controlManagedSingBox(action string) error {
 	}
 	a.coreReloadMu.Lock()
 	defer a.coreReloadMu.Unlock()
-	if err := serviceCommand("kotaui-singbox", action).Run(); err != nil {
+	if _, err := runServiceCommand("kotaui-singbox", action); err != nil {
 		return fmt.Errorf("sing-box 核心%s失败：%w", action, err)
 	}
 	return waitForServiceRunning("kotaui-singbox", serviceRecoveryTimeout)

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,7 +29,18 @@ func serveTLS(server *http.Server, runtime config.Runtime) error {
 	if _, err := os.Stat(runtime.TLSKey); err != nil {
 		return fmt.Errorf("TLS 私钥不可用：%w", err)
 	}
+	ensureTLSMinVersion(server)
 	return server.ListenAndServeTLS(runtime.TLSCert, runtime.TLSKey)
+}
+
+// ensureTLSMinVersion 把 TLS 最低版本抬到 1.2（面板与订阅共用）。
+func ensureTLSMinVersion(server *http.Server) {
+	if server.TLSConfig == nil {
+		server.TLSConfig = &tls.Config{}
+	}
+	if server.TLSConfig.MinVersion < tls.VersionTLS12 {
+		server.TLSConfig.MinVersion = tls.VersionTLS12
+	}
 }
 
 func (a *App) subscriptionHandler() http.Handler {
@@ -39,10 +51,6 @@ func (a *App) subscriptionHandler() http.Handler {
 	return mux
 }
 
-// writeStaticBody 输出面板静态内容：浏览器接受 gzip 时压缩传输（图片
-// 本身已压缩，不再压）；不接受 gzip 的客户端原样输出。只影响传输，
-// 不改内容与缓存语义。
-
 func subscriptionBrandLogo(page string) string {
 	const icon = "/assets/kotaui-logo.png"
 	const favicon = "/favicon.ico?v=china-map-v2"
@@ -51,9 +59,10 @@ func subscriptionBrandLogo(page string) string {
 	return strings.Replace(page, `<div class="logo">`, `<div class="logo"><img src="`+icon+`" alt="KotaUI">`, 1)
 }
 
+// subscription 只读：月翻转、流量同步和到期翻转都由后台 15 秒循环
+// 处理（syncTraffic 内含月/日清零与到期重载），订阅请求不再触发
+// 写盘或核心重启，避免未鉴权请求放大成写操作。
 func (a *App) subscription(w http.ResponseWriter, r *http.Request) {
-	a.resetMonth()
-	a.syncTraffic()
 	state := a.store.Snapshot()
 	prefix := config.NormalizePath(state.Settings.SubscriptionPath) + "/"
 	subscriptionID := strings.TrimPrefix(r.URL.Path, prefix)
@@ -79,11 +88,18 @@ func (a *App) subscription(w http.ResponseWriter, r *http.Request) {
 	a.setSubscriptionHeaders(w, client, subscriptionURL)
 	if strings.Contains(strings.ToLower(r.Header.Get("user-agent")), "mozilla") {
 		w.Header().Set("content-type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, subscriptionBrandLogo(a.subscriptionPage(client, strings.Count(links, "\n")+1, subscriptionURL)))
+		_, _ = io.WriteString(w, subscriptionBrandLogo(a.subscriptionPage(client, subscriptionNodeCount(links), subscriptionURL)))
 		return
 	}
 	w.Header().Set("content-type", "text/plain; charset=utf-8")
 	_, _ = io.WriteString(w, links)
+}
+
+func subscriptionNodeCount(links string) int {
+	if strings.TrimSpace(links) == "" {
+		return 0
+	}
+	return strings.Count(links, "\n") + 1
 }
 
 func (a *App) setSubscriptionHeaders(w http.ResponseWriter, client config.Client, subscriptionURL string) {

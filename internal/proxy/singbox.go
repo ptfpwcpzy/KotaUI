@@ -263,7 +263,7 @@ func relayRuleSets(relay config.RelaySettings, runtime config.Runtime) ([]map[st
 
 func activeClients(clients []config.Client) []config.Client {
 	now := time.Now()
-	currentMonth := now.Format("2006-01")
+	currentMonth := now.In(config.PanelLocation).Format("2006-01")
 	out := []config.Client{}
 	for _, client := range clients {
 		if client.Month != currentMonth {
@@ -339,6 +339,9 @@ func Subscription(state config.State, runtime config.Runtime, username string) (
 
 			}
 		}
+	}
+	if len(links) == 0 {
+		return "", false
 	}
 	return strings.Join(links, "\n"), true
 }

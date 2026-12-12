@@ -34,6 +34,11 @@ type routeCacheEntry struct {
 	at     time.Time
 }
 
+const (
+	routeCacheTTL        = 5 * time.Minute
+	routeCacheMaxEntries = 128
+)
+
 var (
 	routeCacheMu sync.Mutex
 	routeCache   = map[string]routeCacheEntry{}
@@ -53,7 +58,7 @@ func (a *App) routeTrace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	routeCacheMu.Lock()
-	if e, ok := routeCache[target]; ok && time.Since(e.at) < 5*time.Minute {
+	if e, ok := routeCache[target]; ok && time.Since(e.at) < routeCacheTTL {
 		res := e.result
 		routeCacheMu.Unlock()
 		writeJSON(w, http.StatusOK, res)
@@ -65,10 +70,33 @@ func (a *App) routeTrace(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"error": err.Error()})
 		return
 	}
-	routeCacheMu.Lock()
-	routeCache[target] = routeCacheEntry{result: result, at: time.Now()}
-	routeCacheMu.Unlock()
+	putRouteCache(target, result, time.Now())
 	writeJSON(w, http.StatusOK, result)
+}
+
+// putRouteCache 写入缓存：顺手清掉过期条目，并把总数封顶，
+// 避免不同来源 IP 无限堆积（最旧的先淘汰）。
+func putRouteCache(target string, result map[string]any, now time.Time) {
+	routeCacheMu.Lock()
+	defer routeCacheMu.Unlock()
+	for key, entry := range routeCache {
+		if now.Sub(entry.at) >= routeCacheTTL {
+			delete(routeCache, key)
+		}
+	}
+	if _, exists := routeCache[target]; !exists {
+		for len(routeCache) >= routeCacheMaxEntries {
+			oldestKey := ""
+			var oldest time.Time
+			for key, entry := range routeCache {
+				if oldestKey == "" || entry.at.Before(oldest) {
+					oldestKey, oldest = key, entry.at
+				}
+			}
+			delete(routeCache, oldestKey)
+		}
+	}
+	routeCache[target] = routeCacheEntry{result: result, at: now}
 }
 
 type tracedHop struct {
@@ -293,7 +321,7 @@ func geolocateBatch(ips []string) map[string]ipGeo {
 	}
 	queries := make([]map[string]any, 0, len(public))
 	for _, ip := range public {
-		queries = append(queries, map[string]any{"query": ip, "fields": "status,lat,lon,city,regionName,country", "lang": "zh-CN"})
+		queries = append(queries, map[string]any{"query": ip, "fields": "status,lat,lon,city,regionName,country,query", "lang": "zh-CN"})
 	}
 	body, _ := json.Marshal(queries)
 	resp, err := geoClient.Post("http://ip-api.com/batch", "application/json", bytes.NewReader(body))
@@ -305,9 +333,16 @@ func geolocateBatch(ips []string) map[string]ipGeo {
 	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
 		return out
 	}
-	for i, g := range list {
-		if i < len(public) {
-			out[public[i]] = g
+	return geoByQuery(list)
+}
+
+// geoByQuery 按响应自带的 query 字段配对：批量接口不保证返回顺序，
+// 按下标配对会把位置安到错误的跳上。没有 query 的条目直接丢弃。
+func geoByQuery(list []ipGeo) map[string]ipGeo {
+	out := map[string]ipGeo{}
+	for _, g := range list {
+		if g.Query != "" {
+			out[g.Query] = g
 		}
 	}
 	return out

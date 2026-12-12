@@ -50,8 +50,12 @@ func loadOrCreateKey(dataDir string) ([32]byte, error) {
 	return key, nil
 }
 
+// encryptValue 加密一个内存态明文。明文即使恰好以 enc:v1: 开头也必须
+// 真正加密，否则落盘后下次启动会被当成密文去解、直接解不开。
+// 因此这里不能按前缀跳过；拿着落盘态（可能已是密文）的调用方必须
+// 先解密，或走 reencryptDiskState，不能直接调 encryptState。
 func encryptValue(key [32]byte, plain string) (string, error) {
-	if plain == "" || strings.HasPrefix(plain, encPrefix) {
+	if plain == "" {
 		return plain, nil
 	}
 	block, err := aes.NewCipher(key[:])
@@ -165,6 +169,21 @@ func transformState(state config.State, fn func(string) (string, error)) (config
 	}
 	out.Settings.Relay.Password = v
 	return out, nil
+}
+
+// reencryptDiskState 把一份落盘态（明文与密文可能混杂）转成全密文：
+// 能解开的先解成明文再统一加密；解不开的（密钥不对等）保留原密文字段，
+// 只加密明文字段，备份里不留明文、也不把已有密文二次加密弄坏。
+func reencryptDiskState(key [32]byte, disk config.State) (config.State, error) {
+	if decrypted, _, _, err := decryptState(key, disk); err == nil {
+		return encryptState(key, decrypted)
+	}
+	return transformState(disk, func(v string) (string, error) {
+		if v == "" || strings.HasPrefix(v, encPrefix) {
+			return v, nil
+		}
+		return encryptValue(key, v)
+	})
 }
 
 func encryptState(key [32]byte, state config.State) (config.State, error) {

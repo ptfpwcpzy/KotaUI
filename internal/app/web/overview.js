@@ -14,7 +14,7 @@
   let networkRetryTimer = 0;
 
   const style = document.createElement('style');
-  style.textContent = `.network-quality-card{align-self:start;height:max-content;min-height:0;margin-top:18px;padding-bottom:16px}.network-quality-head{display:block}.network-quality-targets{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,max-content));gap:6px;margin-top:14px}.network-quality-target{display:flex;align-items:center;gap:7px;width:max-content;min-width:180px;height:30px;padding:0 9px;border:1px solid var(--line);border-radius:12px;background:#fbfcfe;color:var(--ink);cursor:pointer;font:inherit;text-align:left;box-shadow:none}.network-quality-target.active{border-color:#8db1f5;background:#edf4ff}.network-quality-target.is-hidden{opacity:.48}.network-quality-target .nq-dot{width:7px;height:7px;flex:0 0 7px;border-radius:50%}.network-quality-target .nq-name{max-width:82px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;font-weight:700}.network-quality-target .nq-value{font-size:10px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}.network-quality-target .nq-loss{color:var(--muted);font-weight:400}.nq-chart{width:100%;height:380px;display:block;background:transparent;border:0;text-rendering:geometricPrecision}.nq-empty{padding:24px;text-align:center;color:var(--muted)}.nq-target-list{display:grid;gap:8px;margin-top:12px}.nq-target-row{display:grid;grid-template-columns:1fr auto;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;background:#f7f9fd}.nq-target-row small{display:block;color:var(--muted);margin-top:2px}.nq-target-row button{padding:6px 9px;border-radius:8px;background:#fff0f1;color:var(--danger);font-size:12px}@media(max-width:800px){.network-quality-targets{grid-template-columns:1fr;gap:5px}.network-quality-target{width:100%;min-width:0;padding:0 9px}.network-quality-target .nq-name{max-width:none;flex:1}.nq-chart{height:280px}}.network-quality-host{display:block!important;align-self:center!important;width:100%!important;max-width:1180px!important;margin:18px auto 0!important;padding:0!important;box-sizing:border-box}.network-quality-card{display:block!important;width:100%!important;max-width:none!important;box-sizing:border-box;margin:0!important;padding:18px 20px 16px!important;border-radius:22px!important}.network-quality-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}.network-quality-head .sub{margin:0}.nq-chart{height:360px}@media(max-width:800px){.network-quality-host{display:block!important;width:100%!important;max-width:none;margin-top:12px;padding:0}.network-quality-card{padding:12px 10px!important}.network-quality-head{display:block}.network-quality-head .sub{margin-top:2px}.nq-chart{height:280px}}.route-map-host{display:block!important;width:100%!important;max-width:1180px!important;margin:18px auto 0!important;padding:0!important;box-sizing:border-box}.route-map-card{padding:18px 20px 16px}.route-map-card .sub{color:var(--muted);font-size:12px;margin-top:6px}.route-map-card .sub b{color:var(--ink)}.route-map-card .pathline{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line);font-size:13px}.route-map-card .pathline b{font-weight:700}.route-map-card .pathline .arr{color:var(--muted)}.route-map-card .pathline .ms{font-weight:700;margin-left:2px}.route-map-card .foot2{display:flex;margin-top:12px;color:var(--muted);font-size:12px}.route-map-card .doubt{color:var(--muted);font-size:11px;font-weight:400}.route-map-card .legend{display:flex;gap:12px;align-items:center}.route-map-card .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px}.route-map-card .legend .g{background:#2fbf7a}.route-map-card .legend .o{background:#e69f00}.route-map-card .legend .r{background:#e5484d}.route-map-card .tg{color:#2fbf7a}.route-map-card .to{color:#e69f00}.route-map-card .tr{color:#e5484d}@media(max-width:800px){.route-map-card{padding:16px}}.route-map-card .mapwrap{margin-top:10px;border:1px solid var(--line);border-radius:16px;background:#f7fbff;overflow:hidden}.route-map-card .mapwrap svg{display:block;width:100%;height:auto}.route-land{fill:#e6ecf4;stroke:#d7dfeb;stroke-width:.5}.route-grat{stroke:#e2e9f2;stroke-width:.5;fill:none}.route-line{fill:none;stroke:#3569ee;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}.route-flow{fill:none;stroke:#fff;stroke-width:2.5;stroke-linecap:round;stroke-dasharray:2 14;animation:route-flow 1.2s linear infinite}@keyframes route-flow{to{stroke-dashoffset:-16}}.route-hop{stroke:#fff;stroke-width:2}.route-lbl{font-size:11px;font-weight:600;fill:#15223a}.route-sub{font-size:10px;fill:#78869a}`;
+  style.textContent = `.network-quality-card{align-self:start;height:max-content;min-height:0;margin-top:18px;padding-bottom:16px}.network-quality-head{display:block}.network-quality-targets{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,max-content));gap:6px;margin-top:14px}.network-quality-target{display:flex;align-items:center;gap:7px;width:max-content;min-width:180px;height:44px;padding:0 12px;border:1px solid var(--line);border-radius:12px;background:#fbfcfe;color:var(--ink);cursor:pointer;font:inherit;text-align:left;box-shadow:none}.network-quality-target.active{border-color:#8db1f5;background:#edf4ff}.network-quality-target.is-hidden{opacity:.48}.network-quality-target .nq-dot{width:7px;height:7px;flex:0 0 7px;border-radius:50%}.network-quality-target .nq-name{max-width:82px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:700}.network-quality-target .nq-value{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}.network-quality-target .nq-loss{color:var(--muted);font-weight:400}.nq-chart{width:100%;height:380px;display:block;background:transparent;border:0;text-rendering:geometricPrecision}.nq-empty{padding:24px;text-align:center;color:var(--muted)}.nq-target-list{display:grid;gap:8px;margin-top:12px}.nq-target-row{display:grid;grid-template-columns:1fr auto;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;background:#f7f9fd}.nq-target-row small{display:block;color:var(--muted);margin-top:2px}.nq-target-row button{min-height:44px;padding:8px 12px;border-radius:10px;background:#fff0f1;color:var(--danger);font-size:13px}@media(max-width:800px){.network-quality-targets{grid-template-columns:1fr;gap:5px}.network-quality-target{width:100%;min-width:0;padding:0 9px}.network-quality-target .nq-name{max-width:none;flex:1}.nq-chart{height:280px}}.network-quality-host{display:block!important;align-self:center!important;width:100%!important;max-width:1180px!important;margin:18px auto 0!important;padding:0!important;box-sizing:border-box}.network-quality-card{display:block!important;width:100%!important;max-width:none!important;box-sizing:border-box;margin:0!important;padding:20px!important;border-radius:16px!important}.network-quality-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}.network-quality-head .sub{margin:0}.nq-chart{height:360px}@media(max-width:800px){.network-quality-host{display:block!important;width:100%!important;max-width:none;margin-top:12px;padding:0}.network-quality-card{padding:16px 12px!important}.network-quality-head{display:block}.network-quality-head .sub{margin-top:2px}.nq-chart{height:280px}}.route-map-host{display:block!important;width:100%!important;max-width:1180px!important;margin:18px auto 0!important;padding:0!important;box-sizing:border-box}.route-map-card{padding:20px}.route-map-card .sub{color:var(--muted);font-size:13px;margin-top:6px}.route-map-card .sub b{color:var(--ink)}.route-map-card .pathline{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line);font-size:13px}.route-map-card .pathline b{font-weight:700}.route-map-card .pathline .arr{color:var(--muted)}.route-map-card .pathline .ms{font-weight:700;margin-left:2px}.route-map-card .foot2{display:flex;margin-top:12px;color:var(--muted);font-size:13px}.route-map-card .doubt{color:var(--muted);font-size:12px;font-weight:400}.route-map-card .legend{display:flex;gap:12px;align-items:center}.route-map-card .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px}.route-map-card .legend .g{background:#147a50}.route-map-card .legend .o{background:#96650f}.route-map-card .legend .r{background:#b83a45}.route-map-card .tg{color:#147a50}.route-map-card .to{color:#96650f}.route-map-card .tr{color:#b83a45}@media(max-width:800px){.route-map-card{padding:16px}}.route-map-card .mapwrap{margin-top:10px;border:1px solid var(--line);border-radius:16px;background:#f7fbff;overflow:hidden}.route-map-card .mapwrap svg{display:block;width:100%;height:auto}.route-land{fill:#e6ecf4;stroke:#d7dfeb;stroke-width:.5}.route-grat{stroke:#e2e9f2;stroke-width:.5;fill:none}.route-line{fill:none;stroke:#2f5fe0;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}.route-flow{fill:none;stroke:#fff;stroke-width:2.5;stroke-linecap:round;stroke-dasharray:2 14;animation:route-flow 1.2s linear infinite}@keyframes route-flow{to{stroke-dashoffset:-16}}.route-hop{stroke:#fff;stroke-width:2}.route-lbl{font-size:12px;font-weight:600;fill:#15223a}.route-sub{font-size:11px;fill:#5c6d83}`;
   document.head.append(style);
 
   function displaySeries(targetID, start, end) {
@@ -77,19 +77,19 @@
       .filter(point => point.value !== null)
       .map(point => point.value));
     const maximum = Math.max(10, ...(values.length ? values : [100]));
-    const yMax = maximum <= 100 ? 100 : maximum <= 200 ? 200 : 500;
+    const yMax = Math.ceil(maximum / 100) * 100;
     const x = time => left + Math.max(0, Math.min(1, (time - start) / (now - start))) * innerW;
     const y = value => top + innerH - (Math.max(0, value) / yMax) * innerH;
     let svg = `<svg class="nq-chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="24小时延迟趋势"><style>text{font-family:Arial,"Noto Sans CJK SC","Microsoft YaHei",sans-serif;font-weight:400;letter-spacing:0;text-rendering:geometricPrecision}</style>`;
     for (let index = 0; index <= 4; index += 1) {
       const yy = top + innerH * index / 4;
       const value = (yMax * (4 - index) / 4).toFixed(0);
-      svg += `<line x1="${left}" x2="${width - right}" y1="${yy}" y2="${yy}" stroke="#e4e9f0"/><text x="${left - 8}" y="${yy + 4}" text-anchor="end" fill="#78869a" font-size="12">${value}</text>`;
+      svg += `<line x1="${left}" x2="${width - right}" y1="${yy}" y2="${yy}" stroke="#e4e9f0"/><text x="${left - 8}" y="${yy + 4}" text-anchor="end" fill="#5c6d83" font-size="12">${value}</text>`;
     }
     [0, .5, 1].forEach(position => {
       const xx = left + innerW * position;
       const date = new Date(start + (now - start) * position);
-      svg += `<text x="${xx}" y="${height - 10}" text-anchor="${position === 0 ? 'start' : position === 1 ? 'end' : 'middle'}" fill="#78869a" font-size="12">${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}</text>`;
+      svg += `<text x="${xx}" y="${height - 10}" text-anchor="${position === 0 ? 'start' : position === 1 ? 'end' : 'middle'}" fill="#5c6d83" font-size="12">${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}</text>`;
     });
     pingData.targets.forEach((target, index) => {
       if (hiddenTargets.has(target.id)) return;
@@ -203,6 +203,8 @@
 
   // 回程路由：主页打开时探测一次，只显示一串箭头，不画地图。
   let routeLoaded = false;
+  let routeLoading = false;
+  let routeRetryAt = 0;
 
   function ensureRouteHost() {
     const view = document.querySelector('#view');
@@ -323,9 +325,9 @@
       let labelCount = 0;
       mapHops.forEach((h, i) => {
         const x = routePx(h.sx), y = routePy(h.lat);
-        const c = routeTCls(h.ms), col = c === 'tg' ? '#2fbf7a' : c === 'to' ? '#e69f00' : '#e5484d';
+        const c = routeTCls(h.ms), col = c === 'tg' ? '#147a50' : c === 'to' ? '#96650f' : '#b83a45';
         const isFirst = i === 0, isLast = i === mapHops.length - 1;
-        const fill = isFirst ? '#3569ee' : isLast ? '#15223a' : col;
+        const fill = isFirst ? '#2f5fe0' : isLast ? '#15223a' : col;
         svg += `<circle class="route-hop" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${isFirst || isLast ? 8 : 7}" fill="${fill}"><title>${window.esc(h.name)} · ${h.ms.toFixed(1)} ms</title></circle>`;
         const anchor = x > 880 ? 'end' : 'start', tx = x > 880 ? x - 12 : x + 12;
         if (isFirst) {
@@ -374,10 +376,9 @@
   }
 
   async function loadRouteMap() {
-    if (routeLoaded) return;
+    if (routeLoaded || routeLoading || Date.now() < routeRetryAt) return;
     const host = ensureRouteHost();
     if (!host) return;
-    routeLoaded = true;
     let card = host.querySelector('.route-map-card');
     if (!card) {
       card = document.createElement('section');
@@ -385,20 +386,24 @@
       host.append(card);
     }
     card.innerHTML = `<div class="section-head"><h2>回程路由</h2></div><div class="sub">正在探测路由…</div>`;
+    routeLoading = true;
     try {
       const response = await fetch('/api/route', { credentials: 'same-origin', cache: 'no-store' });
       const data = await response.json();
       if (!response.ok || data.error) throw new Error(data.error || ('探测失败：' + response.status));
       renderRouteMap(card, data);
+      routeLoaded = true;
     } catch (error) {
+      routeRetryAt = Date.now() + 60000;
       card.innerHTML = `<div class="section-head"><h2>回程路由</h2></div><div class="sub">${window.esc(error.message)}</div>`;
+    } finally {
+      routeLoading = false;
     }
   }
 
   window.viewDashboard = function overviewDashboard() {
     originalDashboard();
     document.querySelectorAll('[aria-label="返回仪表盘"]').forEach(element => element.setAttribute('aria-label', '返回概览'));
-    document.querySelector('.dashboard-grid')?.querySelector('.address-strip')?.remove();
     const host = ensureNetworkHost();
     if (!host) return;
     // 网络质量卡只在首次挂载时渲染一次：仪表盘每 2 秒刷新都会跑这个
@@ -421,8 +426,10 @@
       const data = Object.fromEntries(new FormData(event.target));
       try {
         const response = await fetch('/api/network-quality/targets', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
-        const body = await response.json();
-        if (!response.ok) throw Error(body.error || '添加失败');
+        const text = await response.text();
+        let body = {};
+        try { body = text ? JSON.parse(text) : {}; } catch {}
+        if (!response.ok) throw Error(body.error || text || '添加失败');
         event.target.reset(); toast('监测目标已添加'); loadTargetList(card);
       } catch (error) { toast(error.message); }
     };
@@ -439,8 +446,16 @@
       list.innerHTML = targets.map(target => `<div class="nq-target-row"><div><b>${window.esc(target.name)}</b><small>${window.esc(target.address)}</small></div><button data-delete-ping="${target.id}">删除</button></div>`).join('') || '<div class="nq-empty">尚未添加监测目标</div>';
       list.querySelectorAll('[data-delete-ping]').forEach(button => button.onclick = async () => {
         if (!confirm('确定删除这个监测目标及其历史数据吗？')) return;
-        await fetch('/api/network-quality/targets/' + button.dataset.deletePing, { method: 'DELETE' });
-        loadTargetList(card);
+        try {
+          const response = await fetch('/api/network-quality/targets/' + button.dataset.deletePing, { method: 'DELETE' });
+          if (!response.ok) {
+            const text = await response.text();
+            let body = {};
+            try { body = text ? JSON.parse(text) : {}; } catch {}
+            throw Error(body.error || text || '删除失败');
+          }
+          loadTargetList(card);
+        } catch (error) { toast(error.message || '删除失败'); }
       });
     } catch {}
   }
