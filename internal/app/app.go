@@ -2,7 +2,6 @@ package app
 
 import (
 	"compress/gzip"
-	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"io"
@@ -81,11 +80,10 @@ func New(runtime config.Runtime) (*App, error) {
 	if err := writeAndValidateConfig(s.Snapshot(), runtime); err != nil {
 		return nil, err
 	}
-	keyHash := sha256.Sum256([]byte(runtime.AdminPassword + "|" + runtime.DataDir))
 	// Keep the monotonic clock reading from time.Now(); converting to UTC strips
 	// it, which would make panel uptime jump when the system wall clock changes.
 	now := time.Now()
-	return &App{runtime: runtime, store: s, key: keyHash[:], trafficSyncInterval: 15 * time.Second, pings: newPingManager(runtime.DataDir), startedAt: now, sniProbe: probeSNI, loginFails: map[string]loginAttempt{}, shaper: newTrafficShaper()}, nil
+	return &App{runtime: runtime, store: s, key: sessionKey(runtime), trafficSyncInterval: 15 * time.Second, pings: newPingManager(runtime.DataDir), startedAt: now, sniProbe: probeSNI, loginFails: map[string]loginAttempt{}, shaper: newTrafficShaper()}, nil
 }
 
 func (a *App) Handler() http.Handler {

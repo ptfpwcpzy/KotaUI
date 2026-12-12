@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -16,6 +17,15 @@ import (
 )
 
 func main() {
+	// hash-password 子命令供 shell 菜单和 install.sh 调用：stdin 读明文，
+	// stdout 输出哈希，不启动面板。
+	if len(os.Args) > 1 && os.Args[1] == "hash-password" {
+		if err := runHashPassword(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	runtime, err := loadRuntime()
 	if err != nil {
 		log.Fatal(err)
@@ -37,7 +47,8 @@ func main() {
 
 func loadRuntime() (config.Runtime, error) {
 	dataDir := env("KOTAUI_DATA_DIR", "/var/lib/kotaui")
-	values, err := readRuntimeEnv(filepath.Join(dataDir, "runtime.env"))
+	runtimeEnvPath := filepath.Join(dataDir, "runtime.env")
+	values, err := readRuntimeEnv(runtimeEnvPath)
 	if err != nil {
 		return config.Runtime{}, err
 	}
@@ -74,12 +85,12 @@ func loadRuntime() (config.Runtime, error) {
 		return config.Runtime{}, fmt.Errorf("KOTAUI_LISTEN 端口必须与 KOTAUI_PANEL_PORT 一致")
 	}
 	adminUser := strings.TrimSpace(value("KOTAUI_ADMIN_USER", "admin"))
-	adminPassword := value("KOTAUI_ADMIN_PASSWORD", "change-me")
 	if adminUser == "" {
 		return config.Runtime{}, fmt.Errorf("管理员账号不能为空")
 	}
-	if adminPassword == "change-me" || utf8.RuneCountInString(adminPassword) < 6 {
-		return config.Runtime{}, fmt.Errorf("管理员密码至少需要 6 个字符，且不能使用默认密码")
+	adminPassword, err := resolveAdminPassword(runtimeEnvPath, values)
+	if err != nil {
+		return config.Runtime{}, err
 	}
 	domain := strings.TrimSpace(value("KOTAUI_DOMAIN", "127.0.0.1"))
 	if domain == "" {
@@ -101,6 +112,188 @@ func loadRuntime() (config.Runtime, error) {
 		ManageSingBox:    value("KOTAUI_MANAGE_SINGBOX", "1") == "1",
 		StatsPort:        statsPort,
 	}, nil
+}
+
+// resolveAdminPassword 决定管理员密码的存储校验值（哈希或旧明文）。
+// 优先 KOTAUI_ADMIN_PASSWORD_HASH，没有再用明文 KOTAUI_ADMIN_PASSWORD；
+// env 优先于 runtime.env 文件（与 value() 一致）。systemd EnvironmentFile
+// 会把文件值灌进 env，所以 env 值与文件值相同视为来自文件，env 给了
+// 不同值才算显式覆盖：显式明文覆盖文件哈希时以明文登录、不动文件。
+//
+// 文件里只有明文时顺手自动迁移成哈希行（原子写）；迁移失败只记日志，
+// 继续用明文登录，不阻止启动。迁移成功后本次就用哈希，旧会话失效一次。
+func resolveAdminPassword(runtimeEnvPath string, values map[string]string) (string, error) {
+	envHash := os.Getenv("KOTAUI_ADMIN_PASSWORD_HASH")
+	envPlain := os.Getenv("KOTAUI_ADMIN_PASSWORD")
+	fileHash := values["KOTAUI_ADMIN_PASSWORD_HASH"]
+	filePlain := values["KOTAUI_ADMIN_PASSWORD"]
+
+	migratedHash := ""
+	switch {
+	case filePlain != "" && fileHash == "":
+		if validAdminPlainPassword(filePlain) {
+			hash, err := migrateRuntimeEnvPassword(runtimeEnvPath, filePlain)
+			if err != nil {
+				log.Printf("管理员密码迁移为哈希失败，继续用明文登录：%v", err)
+			} else {
+				migratedHash = hash
+			}
+		}
+	case filePlain != "" && fileHash != "" && app.IsAdminPasswordHash(fileHash):
+		// 哈希已生效，明文行只剩泄露风险，清掉；失败不影响启动。
+		if err := rewriteRuntimeEnv(runtimeEnvPath, func(lines []string) []string {
+			return dropRuntimeEnvKey(lines, "KOTAUI_ADMIN_PASSWORD")
+		}); err != nil {
+			log.Printf("清除 runtime.env 明文密码行失败：%v", err)
+		}
+	}
+
+	explicitHash := envHash != "" && envHash != fileHash
+	explicitPlain := envPlain != "" && envPlain != filePlain
+	var stored string
+	fromHash := false
+	switch {
+	case explicitHash:
+		stored, fromHash = envHash, true
+	case explicitPlain:
+		stored = envPlain
+	case envHash != "":
+		stored, fromHash = envHash, true
+	case migratedHash != "":
+		stored, fromHash = migratedHash, true
+	case fileHash != "":
+		stored, fromHash = fileHash, true
+	case envPlain != "":
+		stored = envPlain
+	case filePlain != "":
+		stored = filePlain
+	default:
+		stored = "change-me"
+	}
+	if fromHash {
+		if !app.IsAdminPasswordHash(stored) {
+			return "", fmt.Errorf("KOTAUI_ADMIN_PASSWORD_HASH 格式无效")
+		}
+		return stored, nil
+	}
+	if !validAdminPlainPassword(stored) {
+		return "", fmt.Errorf("管理员密码至少需要 6 个字符，且不能使用默认密码")
+	}
+	return stored, nil
+}
+
+func validAdminPlainPassword(plain string) bool {
+	return plain != "change-me" && utf8.RuneCountInString(plain) >= 6
+}
+
+// migrateRuntimeEnvPassword 把 runtime.env 里的明文密码行替换成哈希行，
+// 其他行原样保留，返回生成的哈希。
+func migrateRuntimeEnvPassword(path, plain string) (string, error) {
+	hash, err := app.HashAdminPassword(plain)
+	if err != nil {
+		return "", err
+	}
+	err = rewriteRuntimeEnv(path, func(lines []string) []string {
+		out := make([]string, 0, len(lines))
+		replaced := false
+		for _, line := range lines {
+			switch runtimeEnvLineKey(line) {
+			case "KOTAUI_ADMIN_PASSWORD":
+				if !replaced {
+					out = append(out, "KOTAUI_ADMIN_PASSWORD_HASH="+hash)
+					replaced = true
+				}
+			case "KOTAUI_ADMIN_PASSWORD_HASH":
+				// 迁移时文件里本无有效哈希，空行之类直接丢弃，避免重复键。
+				continue
+			default:
+				out = append(out, line)
+			}
+		}
+		if !replaced {
+			out = append(out, "KOTAUI_ADMIN_PASSWORD_HASH="+hash)
+		}
+		return out
+	})
+	if err != nil {
+		return "", err
+	}
+	return hash, nil
+}
+
+func dropRuntimeEnvKey(lines []string, key string) []string {
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if runtimeEnvLineKey(line) != key {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// runtimeEnvLineKey 返回一行 runtime.env 的键名，注释/空行/无等号返回空。
+func runtimeEnvLineKey(line string) string {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return ""
+	}
+	pair := strings.SplitN(trimmed, "=", 2)
+	if len(pair) != 2 {
+		return ""
+	}
+	return strings.TrimSpace(pair[0])
+}
+
+// rewriteRuntimeEnv 原子重写 runtime.env：同目录临时文件 0600 + rename，
+// transform 拿到按行拆开的内容（保留末尾换行与否），返回新行。
+func rewriteRuntimeEnv(path string, transform func([]string) []string) error {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	lines := transform(strings.Split(string(body), "\n"))
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".runtime.env.tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.WriteString(strings.Join(lines, "\n")); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
+}
+
+// runHashPassword 实现 hash-password 子命令：stdin 读密码（去掉末尾换行），
+// 校验后把哈希写到 stdout。
+func runHashPassword(stdin io.Reader, stdout io.Writer) error {
+	body, err := io.ReadAll(io.LimitReader(stdin, 4096))
+	if err != nil {
+		return err
+	}
+	plain := strings.TrimSuffix(string(body), "\n")
+	plain = strings.TrimSuffix(plain, "\r")
+	if !validAdminPlainPassword(plain) {
+		return fmt.Errorf("管理员密码至少需要 6 个字符，且不能使用默认密码")
+	}
+	hash, err := app.HashAdminPassword(plain)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, hash)
+	return err
 }
 
 func readRuntimeEnv(path string) (map[string]string, error) {

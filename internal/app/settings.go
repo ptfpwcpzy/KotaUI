@@ -258,10 +258,14 @@ func normalizeOutboundStrategy(value string) (string, error) {
 	}
 }
 
-// normalizeRelay 校验中转配置：关闭时直接清空；落地机首次开启时随机生成端口和账号并固定下来。
+// normalizeRelay 校验中转配置：关闭时保留已存配置（只关开关，不清字段，
+// 重新开启不用重填）；落地机首次开启时随机生成端口和账号并固定下来，
+// 关了再开凭据不变。
 func (a *App) normalizeRelay(incoming config.RelaySettings) (config.RelaySettings, error) {
+	snapshot := a.store.Snapshot()
+	previous := snapshot.Settings.Relay
 	if !incoming.Enabled {
-		return config.RelaySettings{}, nil
+		return mergeDisabledRelay(previous, incoming), nil
 	}
 	relay := incoming
 	relay.Host = strings.TrimSpace(relay.Host)
@@ -297,8 +301,14 @@ func (a *App) normalizeRelay(incoming config.RelaySettings) (config.RelaySetting
 		}
 		return relay, nil
 	}
-	snapshot := a.store.Snapshot()
-	previous := snapshot.Settings.Relay
+	// 落地机凭据已齐全就原样保留（包括之前关闭保留下来的），不重新随机，
+	// 免得中转机那边填的账号失效。只有缺失的字段才补生成。
+	if previous.Role == "landing" && previous.Port >= 1 && previous.Port <= 65535 && previous.Username != "" && previous.Password != "" {
+		relay.Port = previous.Port
+		relay.Username = previous.Username
+		relay.Password = previous.Password
+		return relay, nil
+	}
 	used := map[int]bool{}
 	for _, inbound := range snapshot.Inbounds {
 		used[inbound.Port] = true
@@ -308,30 +318,79 @@ func (a *App) normalizeRelay(incoming config.RelaySettings) (config.RelaySetting
 			used[value] = true
 		}
 	}
-	if !previous.Enabled || previous.Role != "landing" {
-		port, err := randomRelayPort(used)
-		if err != nil {
-			return config.RelaySettings{}, err
-		}
-		relay.Port = port
-		relay.Username = "relay-" + config.RandomLetters(6)
-		relay.Password = config.RandomHex(7)
-		return relay, nil
-	}
 	if relay.Port < 1 || relay.Port > 65535 {
-		port, err := randomRelayPort(used)
-		if err != nil {
-			return config.RelaySettings{}, err
+		if previous.Role == "landing" && previous.Port >= 1 && previous.Port <= 65535 {
+			relay.Port = previous.Port
+		} else {
+			port, err := randomRelayPort(used)
+			if err != nil {
+				return config.RelaySettings{}, err
+			}
+			relay.Port = port
 		}
-		relay.Port = port
 	}
 	if relay.Username == "" {
-		relay.Username = "relay-" + config.RandomLetters(6)
+		if previous.Role == "landing" && previous.Username != "" {
+			relay.Username = previous.Username
+		} else {
+			relay.Username = "relay-" + config.RandomLetters(6)
+		}
 	}
 	if relay.Password == "" {
-		relay.Password = config.RandomHex(7)
+		if previous.Role == "landing" && previous.Password != "" {
+			relay.Password = previous.Password
+		} else {
+			relay.Password = config.RandomHex(7)
+		}
 	}
 	return relay, nil
+}
+
+// mergeDisabledRelay 关闭中转时保留配置：以已存为底，叠加 incoming 的
+// 非空字段，空字段绝不覆盖已存值（前端关闭时可能发空 host 等回显值）。
+// 关闭状态不校验必填，非法 role/mode 回落已存或默认，未知分类过滤掉。
+func mergeDisabledRelay(previous, incoming config.RelaySettings) config.RelaySettings {
+	relay := previous
+	relay.Enabled = false
+	if host := strings.TrimSpace(incoming.Host); host != "" {
+		relay.Host = host
+	}
+	if incoming.Port >= 1 && incoming.Port <= 65535 {
+		relay.Port = incoming.Port
+	}
+	if username := strings.TrimSpace(incoming.Username); username != "" {
+		relay.Username = username
+	}
+	if password := strings.TrimSpace(incoming.Password); password != "" {
+		relay.Password = password
+	}
+	// 已存角色合法时关闭不改角色：前端回显问题会把落地机发成 transit，
+	// 若照单全收，重新开启时凭据就对不上了；换角色在开启时生效。
+	if relay.Role != "transit" && relay.Role != "landing" {
+		if incoming.Role == "transit" || incoming.Role == "landing" {
+			relay.Role = incoming.Role
+		} else {
+			relay.Role = "transit"
+		}
+	}
+	switch incoming.Mode {
+	case "all", "categories":
+		relay.Mode = incoming.Mode
+	default:
+		if relay.Mode != "all" && relay.Mode != "categories" {
+			relay.Mode = "all"
+		}
+	}
+	categories := make([]string, 0, len(incoming.Categories))
+	for _, id := range incoming.Categories {
+		if proxy.RelayCategoryKnown(id) {
+			categories = append(categories, id)
+		}
+	}
+	if len(categories) > 0 {
+		relay.Categories = categories
+	}
+	return relay
 }
 
 func randomRelayPort(used map[int]bool) (int, error) {

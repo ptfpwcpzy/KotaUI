@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ptfpwcpzy/KotaUI/internal/config"
 )
 
 var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{3,32}$`)
@@ -58,7 +60,12 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "登录失败次数过多，请稍后再试", http.StatusTooManyRequests)
 		return
 	}
-	if subtle.ConstantTimeCompare([]byte(body.Username), []byte(a.runtime.AdminUser)) != 1 || subtle.ConstantTimeCompare([]byte(body.Password), []byte(a.runtime.AdminPassword)) != 1 {
+	// 账号和密码都校验完再判，避免响应时序泄露账号是否存在。
+	usernameHash := sha256.Sum256([]byte(body.Username))
+	adminUserHash := sha256.Sum256([]byte(a.runtime.AdminUser))
+	userOK := subtle.ConstantTimeCompare(usernameHash[:], adminUserHash[:]) == 1
+	passwordOK := VerifyAdminPassword(a.runtime.AdminPassword, body.Password)
+	if !userOK || !passwordOK {
 		a.noteLoginFailure(r)
 		http.Error(w, "账号或密码错误", http.StatusUnauthorized)
 		return
@@ -149,6 +156,14 @@ func (a *App) auth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+// sessionKey 派生会话签名密钥：账号、密码校验值、数据目录任一变化，
+// 旧会话全部失效；三者不变时重启不踢人。明文迁移成哈希后校验值变化，
+// 旧会话会失效一次，属预期。
+func sessionKey(runtime config.Runtime) []byte {
+	keyHash := sha256.Sum256([]byte(runtime.AdminUser + "|" + runtime.AdminPassword + "|" + runtime.DataDir))
+	return keyHash[:]
 }
 
 func (a *App) signSession(expiry time.Time) string {

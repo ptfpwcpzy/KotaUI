@@ -303,7 +303,12 @@ panel_login_info(){
   page_head '面板登录信息'
   printf '  面板地址： https://%s:%s%s\n' "${KOTAUI_DOMAIN:-}" "${KOTAUI_PANEL_PORT:-}" "${KOTAUI_PANEL_PATH:-}"
   printf '  登录账号： %s\n' "${KOTAUI_ADMIN_USER:-}"
-  printf '  登录密码： %s\n' "${KOTAUI_ADMIN_PASSWORD:-}"
+  # 密码哈希存储，显示不了明文，也不能把哈希打出来。
+  if [ -n "${KOTAUI_ADMIN_PASSWORD_HASH:-}" ] || [ -n "${KOTAUI_ADMIN_PASSWORD:-}" ]; then
+    printf '  登录密码： 已设置（哈希存储）\n'
+  else
+    printf '  登录密码： 未设置\n'
+  fi
   pause
 }
 
@@ -340,17 +345,37 @@ change_admin_login(){
   printf '  新账号： %s\n' "$new_user"
   printf '  确认修改？[y/N]： '; IFS= read -r answer || true
   case "$answer" in y|Y) ;; *) printf '  已取消。\n'; pause; return 0;; esac
+  # 改密码先生成哈希；失败就中止、保留原配置，不回落写明文。
+  new_hash=''
+  if [ "$pw_changed" = 1 ]; then
+    new_hash=$(printf %s "$new_pass" | "$PREFIX/kotaui" hash-password 2>/dev/null) || new_hash=''
+    case "$new_hash" in
+      ''|*"'"*|*\\*|*[[:space:]]*)
+        printf '  密码哈希生成失败，未修改。\n' >&2; pause; return 0;;
+    esac
+  fi
   cp -p "$RUNTIME_ENV" "$RUNTIME_ENV.bak" || { printf '  备份失败。\n' >&2; pause; return 0; }
   tmp_env="$RUNTIME_ENV.tmp.$$"
-  if ! awk -v user="$new_user" -v pass="$new_pass" 'BEGIN{q="\047";u=0;p=0} /^[[:space:]]*KOTAUI_ADMIN_USER=/{ $0="KOTAUI_ADMIN_USER=" q user q; u=1 } /^[[:space:]]*KOTAUI_ADMIN_PASSWORD=/{ $0="KOTAUI_ADMIN_PASSWORD=" q pass q; p=1 } { print } END{ if(!u) print "KOTAUI_ADMIN_USER=" q user q; if(!p) print "KOTAUI_ADMIN_PASSWORD=" q pass q }' "$RUNTIME_ENV" > "$tmp_env"; then
-    rm -f "$tmp_env"; printf '  写入失败。\n' >&2; pause; return 0
+  if [ "$pw_changed" = 1 ]; then
+    # 只写哈希行并删掉旧明文行；哈希含 $ 和 =，单引号内安全。
+    if ! awk -v user="$new_user" -v hash="$new_hash" 'BEGIN{q="\047";u=0;h=0} /^[[:space:]]*KOTAUI_ADMIN_USER=/{ $0="KOTAUI_ADMIN_USER=" q user q; u=1; print; next } /^[[:space:]]*KOTAUI_ADMIN_PASSWORD_HASH=/{ if(!h){ print "KOTAUI_ADMIN_PASSWORD_HASH=" q hash q; h=1 } next } /^[[:space:]]*KOTAUI_ADMIN_PASSWORD=/{ next } { print } END{ if(!u) print "KOTAUI_ADMIN_USER=" q user q; if(!h) print "KOTAUI_ADMIN_PASSWORD_HASH=" q hash q }' "$RUNTIME_ENV" > "$tmp_env"; then
+      rm -f "$tmp_env"; printf '  写入失败。\n' >&2; pause; return 0
+    fi
+  else
+    # 只改账号：已有哈希/明文密码行原样保留。
+    if ! awk -v user="$new_user" 'BEGIN{q="\047";u=0} /^[[:space:]]*KOTAUI_ADMIN_USER=/{ $0="KOTAUI_ADMIN_USER=" q user q; u=1 } { print } END{ if(!u) print "KOTAUI_ADMIN_USER=" q user q }' "$RUNTIME_ENV" > "$tmp_env"; then
+      rm -f "$tmp_env"; printf '  写入失败。\n' >&2; pause; return 0
+    fi
   fi
   chmod 600 "$tmp_env" && mv -f "$tmp_env" "$RUNTIME_ENV" || { rm -f "$tmp_env"; printf '  写入失败。\n' >&2; pause; return 0; }
   if svc kotaui restart; then
     sleep 2
     if running kotaui; then
       KOTAUI_ADMIN_USER=$new_user
-      KOTAUI_ADMIN_PASSWORD=$new_pass
+      if [ "$pw_changed" = 1 ]; then
+        KOTAUI_ADMIN_PASSWORD_HASH=$new_hash
+        KOTAUI_ADMIN_PASSWORD=''
+      fi
       printf '  已修改，请用新账号密码登录。\n'; pause; return 0
     fi
   fi

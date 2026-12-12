@@ -711,6 +711,14 @@ install_program(){
     task "编译面板" _build_panel || fail '面板编译失败。'
     task "构建流量统计核心" env GOTOOLCHAIN=local KOTAUI_GO_BIN="$GO_BIN" "$PREFIX/bin/kota-build-singbox-stats" "$PREFIX/sing-box-v2ray" || fail '流量统计核心构建失败。'
   fi
+  # 优先存密码哈希（面板二进制此时已安装）；生成失败回落明文，
+  # 面板首次启动会自动迁移，不能让安装因此失败。
+  admin_pw_line="KOTAUI_ADMIN_PASSWORD=$(sq "$ADMIN_PASSWORD")"
+  admin_hash=$(printf %s "$ADMIN_PASSWORD" | "$PREFIX/kotaui" hash-password 2>/dev/null) || admin_hash=''
+  case "$admin_hash" in
+    ''|*"'"*|*\\*|*[[:space:]]*) ;;
+    *) admin_pw_line="KOTAUI_ADMIN_PASSWORD_HASH=$(sq "$admin_hash")" ;;
+  esac
   # runtime.env 所有值统一单引号转义；先写 600 临时文件再 mv，
   # 不留先 644 后 chmod 的窗口，读者也不会看到写一半的配置。
   tmp_env=$(mktemp "$DATA_DIR/.runtime.env.XXXXXX")
@@ -726,7 +734,7 @@ KOTAUI_CERT_TYPE=$(sq "$CERT_TYPE")
 KOTAUI_TLS_CERT=$(sq "$DATA_DIR/certs/fullchain.pem")
 KOTAUI_TLS_KEY=$(sq "$DATA_DIR/certs/privkey.pem")
 KOTAUI_ADMIN_USER=$(sq "$ADMIN_USER")
-KOTAUI_ADMIN_PASSWORD=$(sq "$ADMIN_PASSWORD")
+$admin_pw_line
 KOTAUI_CERTBOT_BIN=$(sq "$CERTBOT_BIN")
 KOTAUI_GO_BIN=$(sq "${GO_BIN:-go}")
 KOTAUI_SINGBOX_BIN=$(sq "$PREFIX/sing-box-v2ray")
