@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   check:
     name: check
@@ -40,14 +43,14 @@ jobs:
       - name: Install govulncheck
         # Deliberately no fallback: if the install fails (e.g. no network),
         # this step fails loudly instead of silently skipping the scan.
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
       - name: Check for known Go vulnerabilities
         run: govulncheck ./...
 
       - name: Check shell scripts
         run: |
-          for f in service/kota install.sh service/kota-*; do
+          for f in service/kota install.sh service/kota-* service/kotaui-*; do
             # *.service / *.timer are systemd units, not shell scripts.
             case "$f" in
               *.service|*.timer) continue ;;
@@ -55,6 +58,20 @@ jobs:
             sh -n "$f"
             dash -n "$f"
           done
+
+      - name: Check pinned Go versions agree
+        # build 的 go-version、service/kota 与 install.sh 钉死的工具链、
+        # go.mod 的 toolchain 四处必须一致，改一处漏一处就在这里红。
+        run: |
+          ci=$(sed -n "s/.*go-version: '\([0-9][0-9.]*\)'.*/\1/p" .github/workflows/ci.yml)
+          kota=$(sed -n 's/.*go\([0-9][0-9.]*\)\.linux-.*/\1/p' service/kota | sort -u)
+          install=$(sed -n 's/.*GO_VERSION:-go\([0-9][0-9.]*\)}.*/\1/p' install.sh)
+          mod=$(sed -n 's/^toolchain go\([0-9][0-9.]*\)$/\1/p' go.mod)
+          echo "ci.yml=$ci kota=$kota install.sh=$install go.mod=$mod"
+          if [ -z "$ci" ] || [ "$ci" != "$kota" ] || [ "$ci" != "$install" ] || [ "$ci" != "$mod" ]; then
+            echo 'Pinned Go versions disagree (ci.yml build / service/kota / install.sh / go.mod toolchain).'
+            exit 1
+          fi
 
   # 预编译成品：push main 后为 amd64/arm64 各打一个包发到 Release
   # （tag 为 build-<commit>），install.sh 和 kota update 优先下载成品，
@@ -85,7 +102,7 @@ jobs:
           if [ -n "$(gofmt -l .)" ]; then gofmt -l .; exit 1; fi
           go vet ./...
           go test ./...
-          for f in service/kota install.sh service/kota-*; do
+          for f in service/kota install.sh service/kota-* service/kotaui-*; do
             case "$f" in *.service|*.timer) continue ;; esac
             sh -n "$f"
             dash -n "$f"
