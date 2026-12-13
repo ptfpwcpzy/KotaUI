@@ -36,7 +36,9 @@ type healthHint struct {
 	Target string `json:"target"`
 }
 
-const onlineActivityWindow = 20 * time.Second
+// 在线窗口须明显大于 15 秒流量同步间隔：活跃连接在两次同步间
+// 可能没有流量增量，窗口太短会把正在用的用户误报为不在线。
+const onlineActivityWindow = 45 * time.Second
 
 // splitHostAddresses 把地址字符串分成 IPv4/IPv6 两组：去掉回环、链路本地、
 // 组播和非法地址，去掉掩码和 zone 后缀，去重并排序。
