@@ -774,6 +774,35 @@ build_panel_source(){
   (cd "$source" && CGO_ENABLED=0 GOTOOLCHAIN=local "$GO_BIN" build -trimpath -ldflags='-s -w' -o "$source/kotaui" ./cmd/kotaui)
 }
 
+# 更新成功后自动检查一次证书续签：当天定时续签若因旧 bug 失败，
+# 白天更新修好后不用等明天午夜、也不用主人手动点。证书没到期时
+# certbot 自己跳过，不重复签、不重启服务。触发失败只记日志，
+# 不让更新算失败（本函数恒返回 0）。
+# 防循环：触发的 kota-cert-renew.service 续签后还会做自动更新检查，
+# 但 installed.commit 已是最新，检查完直接结束；万一期间 main 又推进、
+# 真的再更新一次，那次更新在 unit 内（KOTAUI_CERT_RENEW_UNIT=1），
+# 走直接跑脚本分支，不再触发 unit，链条到此为止。
+trigger_cert_renew_check(){
+  if [ "${KOTAUI_CERT_RENEW_UNIT:-}" = 1 ]; then
+    # 自动更新就在 kota-cert-renew.service 里跑：对已运行的 unit 发
+    # start 会被 systemd 吞掉（no-op），补不上续签失败那次检查，
+    # 所以直接跑续签脚本。
+    printf '正在自动检查证书续签…\n'
+    run_timeout 900 "$BIN_DIR/kota-cert-renew" || printf '证书续签检查失败，请查看证书日志。\n' >&2
+  elif [ "$(manager)" = systemd ]; then
+    systemctl reset-failed kota-cert-renew.service >/dev/null 2>&1 || true
+    if systemctl start --no-block kota-cert-renew.service >/dev/null 2>&1; then
+      printf '已触发证书续签检查。\n'
+    else
+      printf '触发证书续签检查失败，请查看证书日志。\n' >&2
+    fi
+  else
+    printf '正在自动检查证书续签…\n'
+    run_timeout 900 "$BIN_DIR/kota-cert-renew" || printf '证书续签检查失败，请查看证书日志。\n' >&2
+  fi
+  return 0
+}
+
 do_update(){
   core_fingerprint_file="$PREFIX/sing-box-v2ray.fingerprint"
   source=''
@@ -958,6 +987,7 @@ do_update(){
   update_done
   update_status success '更新完成，面板与核心已恢复。'
   printf 'KotaUI 已更新，配置、用户数据和证书保持不变。\n'
+  trigger_cert_renew_check
 }
 remove_kotaui_certificate(){
   # 域名拼进 rm -rf 路径前先校验字符集，含 / 或 .. 的一律不删。
