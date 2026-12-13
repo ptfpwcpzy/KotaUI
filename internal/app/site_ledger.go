@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -434,11 +433,29 @@ func init() {
 	}
 }
 
+// normalizeSiteHost 归一化连接 host：小写、去尾随点、去端口
+// （example.com:443、[::1]:443），否则同一站点拆成多行、
+// 带端口的还匹配不上服务后缀表。
+func normalizeSiteHost(host string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	} else if strings.Count(host, ":") == 1 {
+		// 无括号的 host:port（SplitHostPort 对缺端口等情形报错时兜底）
+		if h, port, found := strings.Cut(host, ":"); found && port != "" {
+			if _, err := strconv.Atoi(port); err == nil {
+				host = h
+			}
+		}
+	}
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	return strings.TrimSuffix(host, ".")
+}
+
 // baseDomain 把域名归约到可注册主域名（eTLD+1）：同主域名的各级子域名
 // 在排行里归并到同一行。IP、单标签域名或算不出的，返回原域名。
 func baseDomain(host string) string {
-	host = strings.ToLower(strings.TrimSpace(host))
-	host = strings.TrimSuffix(host, ".")
+	host = normalizeSiteHost(host)
 	if host == "" || net.ParseIP(host) != nil {
 		return host
 	}
@@ -453,10 +470,8 @@ func baseDomain(host string) string {
 // 绑定域名本身、它的子域名、同主域名下的其他子域名（同一域名下的
 // 其他服务器）都排，因为整域名都是本机的。
 func isOwnDomain(host, ownDomain string) bool {
-	host = strings.ToLower(strings.TrimSpace(host))
-	host = strings.TrimSuffix(host, ".")
-	ownDomain = strings.ToLower(strings.TrimSpace(ownDomain))
-	ownDomain = strings.TrimSuffix(ownDomain, ".")
+	host = normalizeSiteHost(host)
+	ownDomain = normalizeSiteHost(ownDomain)
 	if host == "" || ownDomain == "" {
 		return false
 	}
@@ -466,7 +481,7 @@ func isOwnDomain(host, ownDomain string) bool {
 // mapSiteHost 把连接域名归到服务：返回服务 id；未映射的域名返回以主域名为
 // 键的键，空域名返回未知服务键。
 func mapSiteHost(host string) (key string, service *siteService) {
-	host = strings.ToLower(strings.TrimSpace(host))
+	host = normalizeSiteHost(host)
 	if host == "" {
 		return "unknown", nil
 	}
@@ -667,9 +682,20 @@ func aggregateSiteRecordsChunk(dataDir, relayUsername, ownDomain string, now tim
 	lastNewline := bytes.LastIndexByte(raw, '\n')
 	if lastNewline < 0 {
 		if readEnd < size {
-			// 一整块里没有换行：单行长到离谱，宁可报错停在这里，
-			// 也不把半行当完整记录推进偏移。
-			return false, fmt.Errorf("网站记录单行超过 %d 字节，已停止聚合", siteRecordsChunkBytes)
+			// 一整块里没有换行：单行长到离谱的毒行。跳过整行
+			// 推进偏移，否则聚合永远卡在这里、文件无限增长。
+			skipTo, err := skipSiteRecordLine(recordsPath, offset, size)
+			if err != nil {
+				return false, err
+			}
+			log.Printf("跳过超长网站记录行（偏移 %d -> %d）", offset, skipTo)
+			return skipTo == size, advanceSiteOffset(dataDir, recordsPath, size, skipTo)
+		}
+		if size-offset > siteRecordsChunkBytes {
+			// 到文件末尾仍无换行且已超块大小：同样是毒行，
+			// 排空到末尾（核心之后补写的残行会被当坏行跳过）。
+			log.Printf("跳过超长网站记录行（偏移 %d -> %d）", offset, size)
+			return true, advanceSiteOffset(dataDir, recordsPath, size, size)
 		}
 		return true, nil
 	}
@@ -684,10 +710,12 @@ func aggregateSiteRecordsChunk(dataDir, relayUsername, ownDomain string, now tim
 		key    string
 	}
 	var records []parsedRecord
-	scanner := bufio.NewScanner(bytes.NewReader(complete))
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		line := scanner.Bytes()
+	for _, line := range bytes.Split(complete, []byte("\n")) {
+		if len(line) > 1024*1024 {
+			// 超长毒行跳过并继续推进偏移，不能卡死整块聚合。
+			log.Printf("跳过超长网站记录行（%d 字节）", len(line))
+			continue
+		}
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
@@ -716,11 +744,6 @@ func aggregateSiteRecordsChunk(dataDir, relayUsername, ownDomain string, now tim
 			}
 		}
 		records = append(records, parsedRecord{record: record, key: key})
-	}
-	if err := scanner.Err(); err != nil {
-		// 扫描中途出错（单行超限等）：整块不算数，不写账本、
-		// 不推进偏移，下次重试同一块，避免静默丢记录。
-		return false, fmt.Errorf("扫描网站记录失败：%w", err)
 	}
 	ledgers := map[string]*daySiteLedger{}
 	getTotals := func(day, user, key string) (*siteTotals, error) {
@@ -806,6 +829,15 @@ func advanceSiteOffset(dataDir, recordsPath string, size, newOffset int64) error
 		return err
 	}
 	if size > siteRecordsMaxBytes && newOffset == size {
+		// 截断前重新 stat：聚合期间核心可能又追加了未消费记录，
+		// size 变了就不能截断，否则把新记录一起删掉。
+		info, err := os.Stat(recordsPath)
+		if err != nil {
+			return err
+		}
+		if info.Size() != size {
+			return nil
+		}
 		if err := os.Truncate(recordsPath, 0); err != nil {
 			return err
 		}
@@ -814,6 +846,37 @@ func advanceSiteOffset(dataDir, recordsPath string, size, newOffset int64) error
 		}
 	}
 	return nil
+}
+
+// skipSiteRecordLine 从 offset 起找下一个换行，返回其后位置；
+// 到 size 仍无换行返回 size。分块扫描，不整行读入内存。
+func skipSiteRecordLine(path string, offset, size int64) (int64, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close()
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return 0, err
+	}
+	buffer := make([]byte, 64*1024)
+	position := offset
+	for position < size {
+		n, err := file.Read(buffer)
+		if n > 0 {
+			if i := bytes.IndexByte(buffer[:n], '\n'); i >= 0 {
+				return position + int64(i) + 1, nil
+			}
+			position += int64(n)
+		}
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return 0, err
+		}
+	}
+	return size, nil
 }
 
 func readSiteRecordsRange(path string, offset, size int64) ([]byte, error) {

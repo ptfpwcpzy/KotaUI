@@ -2,6 +2,9 @@
 set -eu
 
 prepare_go_cache() {
+  if [ -L /var/tmp/kotaui-build ]; then
+    printf '%s\n' '/var/tmp/kotaui-build 是软链接，拒绝使用。' >&2; return 1
+  fi
   install -d -m 700 /var/tmp/kotaui-build
   export TMPDIR=/var/tmp/kotaui-build
   export GOTMPDIR=/var/tmp/kotaui-build
@@ -53,10 +56,16 @@ GO_BIN=${KOTAUI_GO_BIN:-go}
 # 不带路径，否则每次临时目录不同指纹都对不上。
 if [ "${1:-}" = "--fingerprint" ]; then
   [ -n "$PATCH_DIR" ] && [ -d "$PATCH_DIR" ] || { printf '%s\n' '未找到 KotaUI 补丁目录。' >&2; exit 1; }
+  # 指纹用规范化后的实际构建参数（默认值、补上的 with_clash_api），
+  # 否则环境变量写不写默认值指纹就不同、白白重编核心。
+  fp_version=${KOTAUI_SINGBOX_VERSION:-v1.14.4}
+  fp_source=${KOTAUI_SINGBOX_SOURCE_URL:-https://github.com/SagerNet/sing-box.git}
+  fp_tags=${KOTAUI_SINGBOX_BUILD_TAGS:-with_v2ray_api,with_utls,with_quic,with_clash_api}
+  case ",$fp_tags," in *,with_clash_api,*) ;; *) fp_tags="$fp_tags,with_clash_api";; esac
   {
-    printf '%s\n' "VERSION=${KOTAUI_SINGBOX_VERSION:-}"
-    printf '%s\n' "TAGS=${KOTAUI_SINGBOX_BUILD_TAGS:-}"
-    printf '%s\n' "SOURCE=${KOTAUI_SINGBOX_SOURCE_URL:-}"
+    printf '%s\n' "VERSION=$fp_version"
+    printf '%s\n' "TAGS=$fp_tags"
+    printf '%s\n' "SOURCE=$fp_source"
     "$GO_BIN" version 2>/dev/null || true
     sha256sum "$SCRIPT_DIR/$(basename -- "$0")" | cut -d' ' -f1
     for patch in "$PATCH_DIR"/*.patch; do
@@ -68,6 +77,7 @@ if [ "${1:-}" = "--fingerprint" ]; then
 fi
 
 DESTINATION=${1:-/opt/kotaui/sing-box-v2ray}
+case "$DESTINATION" in ''|/|.|..) printf '核心目标路径不安全：%s\n' "$DESTINATION" >&2; exit 1;; esac
 VERSION=${KOTAUI_SINGBOX_VERSION:-v1.14.4}
 SOURCE_URL=${KOTAUI_SINGBOX_SOURCE_URL:-https://github.com/SagerNet/sing-box.git}
 # 集中维护运行协议与用户流量统计所需的 sing-box 编译能力；新增可选协议时只需在此补充对应标签。
@@ -84,7 +94,7 @@ WORKDIR=$(mktemp -d "${HOME:-/root}/kotaui-build-work.XXXXXX")
 # 失败/中断时清掉工作目录和未替换的 .new 产物，不留残留。
 cleanup_build(){
   case "$WORKDIR" in */kotaui-build-work.*) rm -rf "$WORKDIR";; esac
-  rm -f "$DESTINATION.new"
+  rm -f "$DESTINATION.new.$$"
 }
 trap 'cleanup_build' EXIT
 trap 'cleanup_build; exit 130' INT
@@ -101,7 +111,8 @@ if [ -n "${KOTAUI_SINGBOX_STATS_CORE:-}" ]; then
   install -m 755 "$KOTAUI_SINGBOX_STATS_CORE" "$CANDIDATE"
 else
   printf '正在构建带用户流量统计的 sing-box 兼容核心（%s）…\n' "$VERSION"
-  GIT_TERMINAL_PROMPT=0 run_timeout 600 git clone --depth=1 --branch "$VERSION" "$SOURCE_URL" "$WORKDIR/source" >/dev/null 2>&1
+  # clone 输出保留 stderr：失败原因要进更新日志，不能只剩一句构建失败。
+  GIT_TERMINAL_PROMPT=0 run_timeout 600 git clone --depth=1 --branch "$VERSION" -- "$SOURCE_URL" "$WORKDIR/source" >/dev/null
   # KotaUI 补丁（service/patches/）：连接关闭时写网站排行记录。补丁打不上
   # 就直接失败，绝不静默编一个没补丁的核心，否则面板写出的配置无法校验。
   if [ -z "$PATCH_DIR" ] || [ ! -d "$PATCH_DIR" ]; then
@@ -153,7 +164,7 @@ else
     exit 1
   }
 fi
-TEMP_DESTINATION="$DESTINATION.new"
+TEMP_DESTINATION="$DESTINATION.new.$$"
 install -m 755 "$CANDIDATE" "$TEMP_DESTINATION"
 mv -f "$TEMP_DESTINATION" "$DESTINATION"
 printf '兼容 sing-box 核心已准备完成。\n'

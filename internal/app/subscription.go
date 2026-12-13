@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -141,7 +142,7 @@ func (a *App) panelURL() string {
 	if filePresent(a.runtime.TLSCert) {
 		scheme = "https"
 	}
-	return fmt.Sprintf("%s://%s%s", scheme, a.runtime.Domain, a.runtime.PanelPath)
+	return fmt.Sprintf("%s://%s%s", scheme, proxy.URLHost(a.runtime.Domain), a.runtime.PanelPath)
 }
 
 func (a *App) subscriptionBaseURL(subscriptionPath string) string {
@@ -149,5 +150,6 @@ func (a *App) subscriptionBaseURL(subscriptionPath string) string {
 	if filePresent(a.runtime.TLSCert) {
 		scheme = "https"
 	}
-	return fmt.Sprintf("%s://%s:%d%s", scheme, a.runtime.Domain, a.runtime.SubscriptionPort, config.NormalizePath(subscriptionPath))
+	host := strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(a.runtime.Domain), "]"), "[")
+	return fmt.Sprintf("%s://%s%s", scheme, net.JoinHostPort(host, strconv.Itoa(a.runtime.SubscriptionPort)), config.NormalizePath(subscriptionPath))
 }

@@ -37,7 +37,7 @@ func (a *App) readLogs(name string) (string, error) {
 	}
 	if name == "update" {
 		if hasSystemd() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			output, err := exec.CommandContext(ctx, "journalctl", "-u", "kota-update", "-n", "160", "--no-pager", "-o", "short-iso").CombinedOutput()
 			cancel()
 			if err != nil && len(output) == 0 {
@@ -56,7 +56,7 @@ func (a *App) readLogs(name string) (string, error) {
 		unit = "kotaui-singbox"
 	}
 	if hasSystemd() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		output, err := exec.CommandContext(ctx, "journalctl", "-u", unit, "-n", "100", "--no-pager", "-o", "short-iso").CombinedOutput()
 		cancel()
 		if err != nil && len(output) == 0 {

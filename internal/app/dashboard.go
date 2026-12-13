@@ -285,6 +285,12 @@ func recentOnlineUsers(clients []config.Client, now time.Time) []map[string]any 
 }
 
 func certificateStatus(certPath string) certificateInfo {
+	return certificateStatusForHost(certPath, "")
+}
+
+// certificateStatusForHost 在有效期之外还校验 SAN 与当前域名/IP 一致：
+// 换域名后旧证书还在有效期，但浏览器/客户端会因名字不匹配拒绝。
+func certificateStatusForHost(certPath, host string) certificateInfo {
 	body, err := os.ReadFile(certPath)
 	if err != nil {
 		return certificateInfo{Message: "未找到证书"}
@@ -305,6 +311,11 @@ func certificateStatus(certPath string) certificateInfo {
 	}
 	if !now.Before(certificate.NotAfter) {
 		return certificateInfo{Present: true, Days: days, ExpiresAt: expiresAt, Message: "证书已过期"}
+	}
+	if host = strings.TrimSpace(host); host != "" {
+		if err := certificate.VerifyHostname(host); err != nil {
+			return certificateInfo{Present: true, Days: days, ExpiresAt: expiresAt, Message: "证书与当前域名/IP 不匹配"}
+		}
 	}
 	return certificateInfo{Present: true, Valid: true, Days: days, ExpiresAt: expiresAt, Message: "证书有效"}
 }
@@ -413,6 +424,11 @@ func (a *App) serviceAction(w http.ResponseWriter, r *http.Request) {
 	unit := "kotaui"
 	if parts[0] == "singbox" {
 		unit = "kotaui-singbox"
+		if !a.runtime.ManageSingBox || !filePresent(a.runtime.SingBoxBin) {
+			// 未托管时如实返回，不能误报操作成功。
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": "sing-box 核心未由面板托管，无法执行服务操作"})
+			return
+		}
 	}
 	if parts[0] == "singbox" && (parts[1] == "restart" || parts[1] == "start") {
 		if err := a.controlManagedSingBox(parts[1]); err != nil {
@@ -474,7 +490,7 @@ func (a *App) dashboard(w http.ResponseWriter, _ *http.Request) {
 		monthlyUsed += client.MonthlyUsedBytes
 		monthlyDownload += client.MonthlyDownloadBytes
 	}
-	certificate := certificateStatus(a.runtime.TLSCert)
+	certificate := certificateStatusForHost(a.runtime.TLSCert, a.runtime.Domain)
 	services := []map[string]any{
 		{"id": "panel", "name": "KotaUI 面板", "running": serviceRunning("kotaui")},
 		{"id": "singbox", "name": "sing-box 核心", "running": serviceRunning("kotaui-singbox")},

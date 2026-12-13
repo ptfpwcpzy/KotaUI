@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -40,7 +41,7 @@ func (a *App) inbounds(w http.ResponseWriter, r *http.Request) {
 		inbound.ID = config.NewID()
 		inbound.Enabled = true
 		if err := a.mutate(func(s *config.State) error {
-			if err := validateReservedPort(inbound.Port, a.runtime); err != nil {
+			if err := validateReservedPortForState(inbound.Port, a.runtime, *s); err != nil {
 				return err
 			}
 			if err := validateInboundPort(s.Inbounds, inbound, ""); err != nil {
@@ -56,6 +57,14 @@ func (a *App) inbounds(w http.ResponseWriter, r *http.Request) {
 	default:
 		methodNotAllowed(w)
 	}
+}
+
+// inboundPatchRequest 的指针字段区分未传与传空/false（见 PATCH 处理）。
+type inboundPatchRequest struct {
+	config.Inbound
+	ObfsPassword *string `json:"obfsPassword"`
+	UseIPv6      *bool   `json:"useIPv6"`
+	Listen       *string `json:"listen"`
 }
 
 func (a *App) inboundAction(w http.ResponseWriter, r *http.Request) {
@@ -82,26 +91,37 @@ func (a *App) inboundAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case http.MethodPatch:
-		var incoming config.Inbound
-		if err := decodeJSON(r, &incoming); err != nil {
+		// 指针字段区分“没传”和“传空/false”：obfsPassword 传空是
+		// 关混淆，useIPv6 传 false 是关 IPv6 分享，都不能当没传保留原值。
+		var patch inboundPatchRequest
+		if err := decodeJSON(r, &patch); err != nil {
 			badRequest(w, err)
 			return
 		}
+		incoming := patch.Inbound
 		for _, current := range a.store.Snapshot().Inbounds {
 			if current.ID != id {
 				continue
 			}
-			// 前端编辑表单不回传这些字段：没传（空值）时保留原值，
+			// 前端编辑表单不回传这些字段：没传时保留原值，
 			// 不能清空，更不能在校验时被重新随机生成导致客户端断连。
 			if incoming.ServerPassword == "" {
 				incoming.ServerPassword = current.ServerPassword
 			}
-			if incoming.ObfsPassword == "" {
+			if patch.ObfsPassword != nil {
+				incoming.ObfsPassword = *patch.ObfsPassword
+			} else {
 				incoming.ObfsPassword = current.ObfsPassword
 			}
-			if incoming.Listen == "" && !incoming.UseIPv6 {
-				incoming.Listen = current.Listen
+			if patch.UseIPv6 != nil {
+				incoming.UseIPv6 = *patch.UseIPv6
+			} else if patch.Listen == nil {
 				incoming.UseIPv6 = current.UseIPv6
+			}
+			if patch.Listen != nil {
+				incoming.Listen = *patch.Listen
+			} else if patch.UseIPv6 == nil {
+				incoming.Listen = current.Listen
 			}
 			if incoming.Network == "" {
 				incoming.Network = current.Network
@@ -128,7 +148,7 @@ func (a *App) inboundAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := a.mutate(func(s *config.State) error {
-			if err := validateReservedPort(incoming.Port, a.runtime); err != nil {
+			if err := validateReservedPortForState(incoming.Port, a.runtime, *s); err != nil {
 				return err
 			}
 			if err := validateInboundPort(s.Inbounds, incoming, id); err != nil {
@@ -262,6 +282,7 @@ func (a *App) clients(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.syncSpeedLimits()
+		a.enforceMaxOnlineIPs()
 		writeJSON(w, http.StatusCreated, client)
 	default:
 		methodNotAllowed(w)
@@ -271,6 +292,17 @@ func (a *App) clients(w http.ResponseWriter, r *http.Request) {
 type clientCreateRequest struct {
 	clientExpiryRequest
 	RandomSubscriptionSuffix *bool `json:"randomSubscriptionSuffix"`
+	// 前端表单回传的原始字段（已换算成 *Bytes 等正式字段），
+	// 仅为兼容严格 JSON 解码而声明，值本身不用。
+	Note        json.RawMessage `json:"note,omitempty"`
+	Inbound     json.RawMessage `json:"inbound,omitempty"`
+	Total       json.RawMessage `json:"total,omitempty"`
+	Monthly     json.RawMessage `json:"monthly,omitempty"`
+	Daily       json.RawMessage `json:"daily,omitempty"`
+	ExpiryYear  json.RawMessage `json:"expiryYear,omitempty"`
+	ExpiryMonth json.RawMessage `json:"expiryMonth,omitempty"`
+	ExpiryDay   json.RawMessage `json:"expiryDay,omitempty"`
+	SpeedLimit  json.RawMessage `json:"speedLimit,omitempty"`
 }
 
 type clientExpiryRequest struct {
@@ -306,6 +338,7 @@ func (a *App) clientAction(w http.ResponseWriter, r *http.Request) {
 		}
 		// 保存后立即同步一次限速：开关拨动后不用等下一拍。
 		a.syncSpeedLimits()
+		a.enforceMaxOnlineIPs()
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		return
 	}
@@ -315,7 +348,9 @@ func (a *App) clientAction(w http.ResponseWriter, r *http.Request) {
 	}
 	id, action := parts[0], parts[1]
 	if action == "reset" {
-		a.syncTraffic()
+		// 重置前强制同步：15 秒节流会吞掉刚产生的流量，
+		// 重置后又被下一拍同步加回来，看起来像没重置。
+		a.syncTrafficForce()
 	}
 	err := a.mutate(func(s *config.State) error {
 		for i := range s.Clients {
@@ -334,6 +369,7 @@ func (a *App) clientAction(w http.ResponseWriter, r *http.Request) {
 				c.DownloadBytes = 0
 				c.MonthlyUsedBytes = 0
 				c.MonthlyDownloadBytes = 0
+				c.DailyUsedBytes = 0
 			case "rotate":
 				types := make(map[string]string, len(s.Inbounds))
 				for _, inbound := range s.Inbounds {
@@ -460,8 +496,15 @@ func resolveClientExpiry(current, legacyDate, unit string, amount int, now time.
 	if unit == "none" {
 		return "", nil
 	}
-	if amount < 1 || amount > 9999 {
-		return "", errors.New("有效期数量必须在 1–9999 之间")
+	// 封顶 100 年：再大生成的日期年份超过 4 位，之后解析不回来，
+	// 客户端会被判成已到期。
+	maxAmount := map[string]int{"day": 36525, "month": 1200, "year": 100}
+	limit, known := maxAmount[unit]
+	if !known {
+		return "", errors.New("有效期单位无效")
+	}
+	if amount < 1 || amount > limit {
+		return "", fmt.Errorf("有效期数量必须在 1–%d 之间", limit)
 	}
 	localNow := now.In(config.PanelLocation)
 	base := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, config.PanelLocation)
@@ -470,10 +513,8 @@ func resolveClientExpiry(current, legacyDate, unit string, amount int, now time.
 		return base.AddDate(0, 0, amount).Format("2006-01-02"), nil
 	case "month":
 		return addCalendarMonths(base, amount).Format("2006-01-02"), nil
-	case "year":
+	default: // year
 		return addCalendarMonths(base, amount*12).Format("2006-01-02"), nil
-	default:
-		return "", errors.New("有效期单位无效")
 	}
 }
 

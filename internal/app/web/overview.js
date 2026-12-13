@@ -114,8 +114,8 @@
     const targets = pingData.targets.map((target, index) => {
       const summary = pingData.summary24h?.[target.id];
       const hasSummary = summary && summary.checks > 0;
-      const latency = hasSummary ? `${summary.averageMs.toFixed(1)}ms` : '--';
-      const loss = hasSummary ? `${summary.lossPercent.toFixed(2)}%` : '--';
+      const latency = hasSummary ? `${(Number(summary.averageMs)||0).toFixed(1)}ms` : '--';
+      const loss = hasSummary ? `${(Number(summary.lossPercent)||0).toFixed(2)}%` : '--';
       const hidden = hiddenTargets.has(target.id);
       return `<button type="button" class="network-quality-target ${hidden ? 'is-hidden' : 'active'}" data-nq-target="${window.esc(target.id)}" title="${window.esc(target.name)}"><i class="nq-dot" style="background:${colors[index % colors.length]}"></i><b class="nq-name">${window.esc(target.name)}</b><strong class="nq-value">${latency}</strong><span class="nq-value nq-loss">${loss}</span></button>`;
     }).join('');
@@ -138,7 +138,7 @@
     }
     // The main dashboard is rebuilt by the metrics poller. Reinsert the host
     // as a sibling every time instead of relying on a stale DOM reference.
-    if (host.parentNode !== view.parentNode || host.previousElementSibling !== view) {
+    if (host.parentNode !== view.parentNode || !(view.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING)) {
       view.insertAdjacentElement('afterend', host);
     }
     return host;
@@ -168,7 +168,7 @@
       const timeout = setTimeout(() => controller.abort(), 8000);
       try {
         const response = await fetch('/api/network-quality', { credentials: 'same-origin', cache: 'no-store', signal: controller.signal });
-        if (!response.ok) throw new Error(`network-quality: ${response.status}`);
+        if (!response.ok) { const error = new Error(`network-quality: ${response.status}`); error.status = response.status; throw error; }
         pingData = await response.json();
         if (!pingData.targets) pingData.targets = [];
         if (!pingData.samples) pingData.samples = [];
@@ -181,7 +181,8 @@
           const host = ensureNetworkHost();
           if (host) renderNetwork(host);
         }
-      } catch {
+      } catch (error) {
+        if (error?.status === 401) { networkNextRefreshAt = Date.now() + networkRefreshInterval; return; }
         // A direct route can temporarily stall while a proxy route works.
         // Retry with backoff via a timer: nothing else polls anymore, so
         // the failed load has to schedule its own next attempt.
@@ -190,8 +191,8 @@
         scheduleNetworkRetry();
       } finally {
         clearTimeout(timeout);
+        networkLoadPromise = null;
       }
-      networkLoadPromise = null;
     })();
     return networkLoadPromise;
   }
@@ -203,6 +204,7 @@
 
   // 回程路由：主页打开时探测一次，只显示一串箭头，不画地图。
   let routeLoaded = false;
+  let routeData = null;
   let routeLoading = false;
   let routeRetryAt = 0;
 
@@ -215,7 +217,7 @@
       host.id = 'route-map-host';
       host.className = 'route-map-host';
     }
-    if (host.parentNode !== view.parentNode || host.previousElementSibling !== view) {
+    if (host.parentNode !== view.parentNode || !(view.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING)) {
       view.insertAdjacentElement('afterend', host);
     }
     return host;
@@ -308,7 +310,7 @@
       card.innerHTML = `<div class="section-head"><h2>回程路由</h2></div><div class="sub">未探测到路由数据</div>`;
       return;
     }
-    const total = hops[hops.length - 1].ms || 0;
+    const total = Number(hops[hops.length - 1].ms) || 0;
     const head = `<div class="section-head"><h2>回程路由</h2></div><div class="sub">从服务器到你的位置 · 共 <b>${hops.length - 1} 跳</b> · 往返 <b>${total.toFixed(0)} ms</b></div>`;
     // 地图只画能定位的跳；少于 2 个点就只显示箭头串。
     const mapHops = hops.filter(h => h.lat && h.lon);
@@ -328,7 +330,7 @@
         const c = routeTCls(h.ms), col = c === 'tg' ? '#147a50' : c === 'to' ? '#96650f' : '#b83a45';
         const isFirst = i === 0, isLast = i === mapHops.length - 1;
         const fill = isFirst ? '#2f5fe0' : isLast ? '#15223a' : col;
-        svg += `<circle class="route-hop" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${isFirst || isLast ? 8 : 7}" fill="${fill}"><title>${window.esc(h.name)} · ${h.ms.toFixed(1)} ms</title></circle>`;
+        svg += `<circle class="route-hop" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${isFirst || isLast ? 8 : 7}" fill="${fill}"><title>${window.esc(h.name)} · ${(Number(h.ms)||0).toFixed(1)} ms</title></circle>`;
         const anchor = x > 880 ? 'end' : 'start', tx = x > 880 ? x - 12 : x + 12;
         if (isFirst) {
           const ly = 26, dy = y + ly;
@@ -349,7 +351,7 @@
           }
           const dy = y + ly;
           svg += `<text class="route-lbl" x="${tx2.toFixed(1)}" y="${dy.toFixed(1)}" text-anchor="${anchor2}">你的位置</text>`;
-          svg += `<text class="route-sub" x="${tx2.toFixed(1)}" y="${(dy + 13).toFixed(1)}" text-anchor="${anchor2}">${h.ms.toFixed(1)} ms</text>`;
+          svg += `<text class="route-sub" x="${tx2.toFixed(1)}" y="${(dy + 13).toFixed(1)}" text-anchor="${anchor2}">${(Number(h.ms)||0).toFixed(1)} ms</text>`;
           labeled.push({ x, y, ly });
           labelCount += 1;
           return;
@@ -358,7 +360,7 @@
         if (labeled.some(q => Math.hypot(q.x - x, q.y - y) < 20)) return;
         const ly = (labelCount % 2 === 0) ? 26 : -16, dy = y + ly;
         svg += `<text class="route-lbl" x="${tx.toFixed(1)}" y="${dy.toFixed(1)}" text-anchor="${anchor}">${window.esc(h.name)}</text>`;
-        svg += `<text class="route-sub" x="${tx.toFixed(1)}" y="${(dy + 13).toFixed(1)}" text-anchor="${anchor}">${h.ms.toFixed(1)} ms</text>`;
+        svg += `<text class="route-sub" x="${tx.toFixed(1)}" y="${(dy + 13).toFixed(1)}" text-anchor="${anchor}">${(Number(h.ms)||0).toFixed(1)} ms</text>`;
         labeled.push({ x, y, ly });
         labelCount += 1;
       });
@@ -366,7 +368,7 @@
     }
     const chain = hops.map((hop, i) => {
       const name = `<b>${window.esc(hop.name)}</b>`;
-      const ms = i === 0 ? '' : ` <span class="ms ${routeTCls(hop.ms)}">${hop.ms.toFixed(1)} ms</span>`;
+      const ms = i === 0 ? '' : ` <span class="ms ${routeTCls(hop.ms)}">${(Number(hop.ms)||0).toFixed(1)} ms</span>`;
       const doubt = hop.doubt ? ' <span class="doubt">位置存疑</span>' : '';
       return `<span>${name}${ms}${doubt}</span>`;
     }).join('<span class="arr">→</span>');
@@ -376,7 +378,7 @@
   }
 
   async function loadRouteMap() {
-    if (routeLoaded || routeLoading || Date.now() < routeRetryAt) return;
+    if (routeLoading || Date.now() < routeRetryAt) return;
     const host = ensureRouteHost();
     if (!host) return;
     let card = host.querySelector('.route-map-card');
@@ -385,12 +387,17 @@
       card.className = 'card section route-map-card';
       host.append(card);
     }
+    if (routeLoaded) {
+      if (routeData && !card.innerHTML) renderRouteMap(card, routeData);
+      return;
+    }
     card.innerHTML = `<div class="section-head"><h2>回程路由</h2></div><div class="sub">正在探测路由…</div>`;
     routeLoading = true;
     try {
       const response = await fetch('/api/route', { credentials: 'same-origin', cache: 'no-store' });
       const data = await response.json();
       if (!response.ok || data.error) throw new Error(data.error || ('探测失败：' + response.status));
+      routeData = data;
       renderRouteMap(card, data);
       routeLoaded = true;
     } catch (error) {
@@ -424,6 +431,9 @@
     card.querySelector('#ping-target-form').onsubmit = async event => {
       event.preventDefault();
       const data = Object.fromEntries(new FormData(event.target));
+      const submitButton = event.target.querySelector('[type=submit]');
+      if (submitButton?.disabled) return;
+      if (submitButton) submitButton.disabled = true;
       try {
         const response = await fetch('/api/network-quality/targets', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
         const text = await response.text();
@@ -431,7 +441,8 @@
         try { body = text ? JSON.parse(text) : {}; } catch {}
         if (!response.ok) throw Error(body.error || text || '添加失败');
         event.target.reset(); toast('监测目标已添加'); loadTargetList(card);
-      } catch (error) { toast(error.message); }
+        networkNextRefreshAt = 0; loadNetwork();
+      } catch (error) { toast(error.message); } finally { if (submitButton) submitButton.disabled = false; }
     };
     loadTargetList(card);
   }
@@ -439,15 +450,15 @@
   async function loadTargetList(card) {
     try {
       const response = await fetch('/api/network-quality', { credentials: 'same-origin' });
-      if (!response.ok) return;
+      if (!response.ok) throw new Error('监测目标读取失败');
       const data = await response.json();
       const list = card.querySelector('#ping-target-list');
       const targets = data.targets || [];
-      list.innerHTML = targets.map(target => `<div class="nq-target-row"><div><b>${window.esc(target.name)}</b><small>${window.esc(target.address)}</small></div><button data-delete-ping="${target.id}">删除</button></div>`).join('') || '<div class="nq-empty">尚未添加监测目标</div>';
+      list.innerHTML = targets.map(target => `<div class="nq-target-row"><div><b>${window.esc(target.name)}</b><small>${window.esc(target.address)}</small></div><button data-delete-ping="${window.esc(target.id)}">删除</button></div>`).join('') || '<div class="nq-empty">尚未添加监测目标</div>';
       list.querySelectorAll('[data-delete-ping]').forEach(button => button.onclick = async () => {
         if (!confirm('确定删除这个监测目标及其历史数据吗？')) return;
         try {
-          const response = await fetch('/api/network-quality/targets/' + button.dataset.deletePing, { method: 'DELETE' });
+          const response = await fetch('/api/network-quality/targets/' + encodeURIComponent(button.dataset.deletePing), { method: 'DELETE' });
           if (!response.ok) {
             const text = await response.text();
             let body = {};
@@ -455,9 +466,13 @@
             throw Error(body.error || text || '删除失败');
           }
           loadTargetList(card);
+          networkNextRefreshAt = 0; loadNetwork();
         } catch (error) { toast(error.message || '删除失败'); }
       });
-    } catch {}
+    } catch {
+      const list = card.querySelector('#ping-target-list');
+      if (list && !list.innerHTML) list.innerHTML = '<div class="nq-empty">监测目标读取失败</div>';
+    }
   }
 
   window.viewSettings = function () { originalSettings(); renderSettingsTargets(); };

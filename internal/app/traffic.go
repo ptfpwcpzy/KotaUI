@@ -108,11 +108,33 @@ func trafficDelta(current, previous int64) int64 {
 // trafficSaveInterval batches state.json writes for pure traffic counter growth.
 const trafficSaveInterval = time.Minute
 
-func (a *App) syncTraffic() {
+// maybePersistTrafficLocked 把批量落盘攒下的流量刷盘：流量停了之后
+// 不再有新变化触发保存，超间隔且内存比磁盘新时强制 Persist，
+// 否则这段用量重启就丢。调用方须持有 trafficMu。
+func (a *App) maybePersistTrafficLocked(nowTime time.Time) {
+	if !a.trafficDirty || nowTime.Sub(a.lastTrafficSave) < trafficSaveInterval {
+		return
+	}
+	if err := a.store.Persist(); err == nil {
+		a.trafficDirty = false
+		a.lastTrafficSave = nowTime
+	}
+}
+
+func (a *App) syncTraffic() { a.syncTrafficInternal(false) }
+
+// syncTrafficForce 绕过 15 秒节流立即同步（流量重置前用）。
+func (a *App) syncTrafficForce() { a.syncTrafficInternal(true) }
+
+func (a *App) syncTrafficInternal(force bool) {
+	// 更新期间不写 state、不重启核心，避免与更新脚本竞态。
+	if a.updateIsRunning() {
+		return
+	}
 	a.trafficMu.Lock()
 	defer a.trafficMu.Unlock()
 	nowTime := time.Now()
-	if a.trafficSyncInterval > 0 && nowTime.Sub(a.lastTrafficSync) < a.trafficSyncInterval {
+	if !force && a.trafficSyncInterval > 0 && nowTime.Sub(a.lastTrafficSync) < a.trafficSyncInterval {
 		return
 	}
 	prevSync := a.lastTrafficSync
@@ -130,6 +152,7 @@ func (a *App) syncTraffic() {
 		relayUsername = state.Settings.Relay.Username
 	}
 	if len(state.Clients) == 0 && !relayLanding {
+		a.maybePersistTrafficLocked(nowTime)
 		return
 	}
 	// Expiry flips are purely time-driven: expiry depends only on nowTime
@@ -188,6 +211,7 @@ func (a *App) syncTraffic() {
 		}
 	}
 	if !needsSave {
+		a.maybePersistTrafficLocked(nowTime)
 		if expiryChanged {
 			a.reloadCoreConfig()
 		}
@@ -322,6 +346,9 @@ func (a *App) syncTraffic() {
 	}
 	if persist {
 		a.lastTrafficSave = nowTime
+		a.trafficDirty = false
+	} else {
+		a.trafficDirty = true
 	}
 	if reloadCore || expiryChanged {
 		a.reloadCoreConfig()
@@ -332,6 +359,9 @@ func (a *App) syncTraffic() {
 // and restarts the managed core in the background. It takes a.mu, so
 // callers must not hold it.
 func (a *App) reloadCoreConfig() {
+	if a.updateIsRunning() {
+		return
+	}
 	a.mu.Lock()
 	err := writeAndValidateConfig(a.store.Snapshot(), a.runtime)
 	a.mu.Unlock()

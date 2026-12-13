@@ -52,8 +52,8 @@ func (a *App) updatePanel(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if systemdAvailable() {
-		_ = exec.Command("systemctl", "reset-failed", "kota-update.service").Run()
-		if output, err := exec.Command("systemctl", "start", "--no-block", "kota-update.service").CombinedOutput(); err != nil {
+		_ = runCommandTimeout(15*time.Second, "systemctl", "reset-failed", "kota-update.service")
+		if output, err := commandOutputTimeout(15*time.Second, "systemctl", "start", "--no-block", "kota-update.service"); err != nil {
 			a.finishUpdateForRun(runID, "failed", "无法启动独立更新服务")
 			serverError(w, errors.New("无法启动独立更新服务："+strings.TrimSpace(string(output))))
 			return
@@ -104,15 +104,15 @@ func (a *App) updateStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"running": false, "state": "superseded", "runId": progress.RunID, "message": "本次更新已被新的更新任务替代。"})
 		return
 	}
+	// GET 不写状态文件，避免与更新脚本竞态；过期 running 只在
+	// 响应与内存标志里按失败处理，文件由脚本/下次更新覆盖。
 	if progress.State == "running" && !a.updateIsRunning() {
 		progress.State = "failed"
 		progress.Message = "更新任务已停止，请查看更新日志后重新尝试。"
-		_ = a.writeUpdateProgressForRun(progress.RunID, progress.State, progress.Message)
 	}
 	if progress.State == "running" && strings.Contains(progress.Message, "正在启动独立更新服务") && a.updateStateOlderThan(time.Minute) {
 		progress.State = "failed"
 		progress.Message = "更新服务启动后未上报进度，请查看更新日志后重新尝试。"
-		_ = a.writeUpdateProgressForRun(progress.RunID, progress.State, progress.Message)
 	}
 	a.updateMu.Lock()
 	switch progress.State {
@@ -203,7 +203,7 @@ func (a *App) updateIsRunning() bool {
 }
 
 func updateServiceActive() bool {
-	output, err := exec.Command("systemctl", "show", "kota-update.service", "--property=ActiveState", "--value").Output()
+	output, err := commandOutputTimeout(5*time.Second, "systemctl", "show", "kota-update.service", "--property=ActiveState", "--value")
 	if err != nil {
 		return false
 	}

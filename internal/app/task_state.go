@@ -3,7 +3,7 @@ package app
 import (
 	"encoding/json"
 	"os"
-	"strconv"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -30,15 +30,25 @@ func writeTaskProgress(path, runID, state, message string) error {
 	if err != nil {
 		return err
 	}
-	temporary := path + ".tmp." + strconv.FormatInt(time.Now().UnixNano(), 10)
-	if err := os.WriteFile(temporary, append(body, '\n'), 0600); err != nil {
+	// 随机临时名：面板与脚本并发写同一状态文件时不互相踩。
+	tmpFile, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(temporary, path); err != nil {
-		_ = os.Remove(temporary)
+	temporary := tmpFile.Name()
+	defer os.Remove(temporary)
+	if _, err := tmpFile.Write(append(body, '\n')); err != nil {
+		tmpFile.Close()
 		return err
 	}
-	return nil
+	if err := tmpFile.Chmod(0600); err != nil {
+		tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	return os.Rename(temporary, path)
 }
 
 func readTaskProgress(path string) taskProgress {

@@ -2,11 +2,16 @@ package app
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
+	"log"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -19,6 +24,7 @@ var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{3,32}$`)
 
 type loginAttempt struct {
 	count        int       // failures within the current window
+	inflight     int       // reserved attempts being verified right now
 	windowStart  time.Time // start of the current counting window
 	blockedUntil time.Time // zero when not banned
 	bans         int       // bans served; drives ban escalation
@@ -56,7 +62,9 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
-	if a.loginBlocked(r) {
+	// 校验密码前先原子预占一个尝试名额：并发请求不能在失败计数
+	// 落地前一起挤过上限（PBKDF2 校验慢，窗口足够大）。
+	if !a.reserveLoginAttempt(r) {
 		http.Error(w, "登录失败次数过多，请稍后再试", http.StatusTooManyRequests)
 		return
 	}
@@ -96,12 +104,41 @@ func (a *App) loginBlocked(r *http.Request) bool {
 	return exists && time.Now().Before(attempt.blockedUntil)
 }
 
+// reserveLoginAttempt 原子预占一次登录尝试：封禁中、或失败数加
+// 在途预占已达上限时拒绝。预占在 noteLoginFailure/clearLoginFailures
+// 时释放。
+func (a *App) reserveLoginAttempt(r *http.Request) bool {
+	a.loginMu.Lock()
+	defer a.loginMu.Unlock()
+	key := loginClientKey(r)
+	now := time.Now()
+	attempt := a.loginFails[key]
+	if now.Before(attempt.blockedUntil) {
+		return false
+	}
+	if now.Sub(attempt.windowStart) > loginAttemptWindow {
+		attempt.count = 0
+		attempt.windowStart = now
+	}
+	if attempt.count+attempt.inflight >= loginMaxAttempts {
+		a.loginFails[key] = attempt
+		return false
+	}
+	attempt.inflight++
+	a.loginFails[key] = attempt
+	a.sweepLoginFailsLocked(now)
+	return true
+}
+
 func (a *App) noteLoginFailure(r *http.Request) {
 	a.loginMu.Lock()
 	defer a.loginMu.Unlock()
 	key := loginClientKey(r)
 	now := time.Now()
 	attempt := a.loginFails[key]
+	if attempt.inflight > 0 {
+		attempt.inflight--
+	}
 	if now.Sub(attempt.windowStart) > loginAttemptWindow {
 		attempt.count = 0
 		attempt.windowStart = now
@@ -124,18 +161,26 @@ func (a *App) sweepLoginFailsLocked(now time.Time) {
 		return
 	}
 	for key, attempt := range a.loginFails {
-		if now.After(attempt.blockedUntil) && now.Sub(attempt.windowStart) > loginAttemptWindow {
+		if attempt.inflight == 0 && now.After(attempt.blockedUntil) && now.Sub(attempt.windowStart) > loginAttemptWindow {
 			delete(a.loginFails, key)
 		}
 	}
+	// 封禁中的条目绝不淘汰：淘汰等于提前解封，攻击者用大量新 IP
+	// 就能把自己的封禁挤掉。全是封禁条目时宁可暂时超上限。
 	for len(a.loginFails) > loginFailMapCap {
 		oldestKey := ""
 		var oldest time.Time
 		first := true
 		for key, attempt := range a.loginFails {
+			if now.Before(attempt.blockedUntil) || attempt.inflight > 0 {
+				continue
+			}
 			if first || attempt.windowStart.Before(oldest) {
 				oldestKey, oldest, first = key, attempt.windowStart, false
 			}
+		}
+		if oldestKey == "" {
+			break
 		}
 		delete(a.loginFails, oldestKey)
 	}
@@ -158,12 +203,56 @@ func (a *App) auth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// sessionKey 派生会话签名密钥：账号、密码校验值、数据目录任一变化，
-// 旧会话全部失效；三者不变时重启不踢人。明文迁移成哈希后校验值变化，
-// 旧会话会失效一次，属预期。
-func sessionKey(runtime config.Runtime) []byte {
-	keyHash := sha256.Sum256([]byte(runtime.AdminUser + "|" + runtime.AdminPassword + "|" + runtime.DataDir))
-	return keyHash[:]
+// sessionKey 返回会话签名密钥：数据目录 session.key 里的随机持久密钥，
+// 不再由密码派生（密码校验值泄露也推不出会话密钥）。文件同时记账号+
+// 密码校验值的指纹，指纹变化（改密码/改账号）时轮换新密钥，旧会话
+// 全部失效；不变时重启不踢人。升级到本版本旧会话失效一次，属预期。
+func sessionKey(runtime config.Runtime) ([]byte, error) {
+	fingerprint := sha256.Sum256([]byte(runtime.AdminUser + "|" + runtime.AdminPassword))
+	fingerprintHex := hex.EncodeToString(fingerprint[:])
+	path := filepath.Join(runtime.DataDir, "session.key")
+	if body, err := os.ReadFile(path); err == nil {
+		parts := strings.Split(strings.TrimSpace(string(body)), "\n")
+		if len(parts) == 2 && parts[1] == fingerprintHex {
+			if key, err := hex.DecodeString(parts[0]); err == nil && len(key) == 32 {
+				return key, nil
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		log.Printf("读取会话密钥失败，重新生成（旧会话失效）：%v", err)
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(runtime.DataDir, 0700); err != nil {
+		return nil, err
+	}
+	tmp, err := os.CreateTemp(runtime.DataDir, ".session.key.tmp-*")
+	if err != nil {
+		return nil, err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return nil, err
+	}
+	if _, err := tmp.WriteString(hex.EncodeToString(key) + "\n" + fingerprintHex + "\n"); err != nil {
+		tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return nil, err
+	}
+	return key, nil
 }
 
 func (a *App) signSession(expiry time.Time) string {

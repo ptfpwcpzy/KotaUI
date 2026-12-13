@@ -309,7 +309,7 @@ func (a *App) networkQuality(w http.ResponseWriter, r *http.Request) {
 		samples = []pingSample{}
 	}
 	value := map[string]any{"targets": targets, "samples": samples, "summary24h": summarizePingSamples(samples)}
-	if strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
+	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
 		body, err := json.Marshal(value)
 		if err == nil {
 			var compressed bytes.Buffer
@@ -336,7 +336,7 @@ func (a *App) pingTargetAction(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
-	if err := a.store.Update(func(state *config.State) error {
+	if err := a.persistStateOnly(func(state *config.State) error {
 		found := false
 		targets := state.Settings.PingTargets[:0]
 		for _, target := range state.Settings.PingTargets {
@@ -378,7 +378,7 @@ func (a *App) addPingTarget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var created config.PingTarget
-	err := a.store.Update(func(state *config.State) error {
+	err := a.persistStateOnly(func(state *config.State) error {
 		if len(state.Settings.PingTargets) >= maxPingTargets {
 			return fmt.Errorf("最多添加 %d 个监测目标", maxPingTargets)
 		}

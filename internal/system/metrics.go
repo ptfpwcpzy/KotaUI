@@ -164,11 +164,31 @@ func cpuPercent() float64 {
 	}
 	time.Sleep(100 * time.Millisecond)
 	total2, idle2, ok := readCPUStat()
-	if !ok || total2 <= total1 {
+	if !ok {
 		return 0
 	}
-	busy := (total2 - total1) - (idle2 - idle1)
-	return float64(busy) * 100 / float64(total2-total1)
+	return cpuPercentFrom(total1, idle1, total2, idle2)
+}
+
+// cpuPercentFrom 计算 CPU 使用率并钳制到 0–100：计数器回绕/重置时
+// idle 增量可能大于 total 增量，无符号下溢会算出天文数字。
+func cpuPercentFrom(total1, idle1, total2, idle2 uint64) float64 {
+	if total2 <= total1 {
+		return 0
+	}
+	totalDelta := total2 - total1
+	var idleDelta uint64
+	if idle2 > idle1 {
+		idleDelta = idle2 - idle1
+	}
+	if idleDelta >= totalDelta {
+		return 0
+	}
+	percent := float64(totalDelta-idleDelta) * 100 / float64(totalDelta)
+	if percent > 100 {
+		return 100
+	}
+	return percent
 }
 
 func readCPUStat() (uint64, uint64, bool) {

@@ -65,8 +65,8 @@ func (a *App) renewCertificate(w http.ResponseWriter, r *http.Request) {
 		// 改触发沙箱外的 kota-cert-renew.service
 		// （与每日定时续签同一 unit），最终状态和日志由续签脚本自己
 		// 写文件，deploy hook 重启面板也不会丢结果、不误报失败。
-		_ = exec.Command("systemctl", "reset-failed", "kota-cert-renew.service").Run()
-		if output, err := exec.Command("systemctl", "start", "--no-block", "kota-cert-renew.service").CombinedOutput(); err != nil {
+		_ = runCommandTimeout(15*time.Second, "systemctl", "reset-failed", "kota-cert-renew.service")
+		if output, err := commandOutputTimeout(15*time.Second, "systemctl", "start", "--no-block", "kota-cert-renew.service"); err != nil {
 			finish("failed", "无法启动证书续签检查。")
 			serverError(w, errors.New("无法启动证书续签检查："+strings.TrimSpace(string(output))))
 			return
@@ -114,9 +114,10 @@ func (a *App) certificateRenewStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	state, message := a.readCertificateRenewProgress()
 	if state == "running" && a.certificateRenewStateOlderThan(15*time.Minute) {
+		// GET 不写状态文件，避免与续签脚本竞态；只在响应里报失败，
+		// 下次手动续签时旧状态会被覆盖。
 		state = "failed"
 		message = "证书续签检查长时间未完成，请查看续签日志后重试。"
-		_ = a.writeCertificateRenewProgress(state, message)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"running": state == "running", "message": message})
 }

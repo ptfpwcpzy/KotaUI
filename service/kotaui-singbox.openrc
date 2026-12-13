@@ -6,6 +6,8 @@ runtime_env=${KOTAUI_RUNTIME_ENV:-$runtime_env}
 [ -r "$runtime_env" ] && set -a && . "$runtime_env" && set +a
 command="${KOTAUI_SINGBOX_BIN:-/usr/local/bin/sing-box}"
 command_args="run -c ${KOTAUI_SINGBOX_CONFIG:-/var/lib/kotaui/sing-box/config.json}"
+# 核心不需要管理员密码/哈希，不导出给它。
+unset KOTAUI_ADMIN_PASSWORD KOTAUI_ADMIN_PASSWORD_HASH
 command_background="yes"
 pidfile="/run/kotaui-singbox.pid"
 command_user="root"

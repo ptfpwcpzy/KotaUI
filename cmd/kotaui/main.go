@@ -14,6 +14,7 @@ import (
 
 	"github.com/ptfpwcpzy/KotaUI/internal/app"
 	"github.com/ptfpwcpzy/KotaUI/internal/config"
+	"github.com/ptfpwcpzy/KotaUI/internal/proxy"
 )
 
 func main() {
@@ -73,8 +74,10 @@ func loadRuntime() (config.Runtime, error) {
 	if err != nil {
 		return config.Runtime{}, err
 	}
-	if subscriptionPort == panelPort || statsPort == panelPort || statsPort == subscriptionPort {
-		return config.Runtime{}, fmt.Errorf("面板、订阅和统计端口不能重复")
+	clashPort := proxy.ClashPort(statsPort)
+	if subscriptionPort == panelPort || statsPort == panelPort || statsPort == subscriptionPort ||
+		clashPort == panelPort || clashPort == subscriptionPort {
+		return config.Runtime{}, fmt.Errorf("面板、订阅、统计和实时流量预览端口不能重复")
 	}
 	listen := value("KOTAUI_LISTEN", fmt.Sprintf("0.0.0.0:%d", panelPort))
 	_, listenPort, err := net.SplitHostPort(listen)
@@ -137,7 +140,12 @@ func resolveAdminPassword(runtimeEnvPath string, values map[string]string) (stri
 
 	migratedHash := ""
 	switch {
-	case filePlain != "" && fileHash == "":
+	case filePlain != "" && !app.IsAdminPasswordHash(fileHash):
+		// 文件哈希缺失或已损坏、明文有效：回落明文并迁移成新哈希
+		// 自愈，不因损坏哈希退出。迁移失败也继续用明文登录。
+		if fileHash != "" {
+			log.Printf("警告：runtime.env 里的管理员密码哈希已损坏，回落明文并重新迁移")
+		}
 		if validAdminPlainPassword(filePlain) {
 			hash, err := migrateRuntimeEnvPassword(runtimeEnvPath, filePlain)
 			if err != nil {
@@ -157,36 +165,53 @@ func resolveAdminPassword(runtimeEnvPath string, values map[string]string) (stri
 
 	explicitHash := envHash != "" && envHash != fileHash
 	explicitPlain := envPlain != "" && envPlain != filePlain
-	var stored string
-	fromHash := false
-	switch {
-	case explicitHash:
-		stored, fromHash = envHash, true
-	case explicitPlain:
-		stored = envPlain
-	case envHash != "":
-		stored, fromHash = envHash, true
-	case migratedHash != "":
-		stored, fromHash = migratedHash, true
-	case fileHash != "":
-		stored, fromHash = fileHash, true
-	case envPlain != "":
-		stored = envPlain
-	case filePlain != "":
-		stored = filePlain
-	default:
-		stored = "change-me"
+	// 按优先级逐个候选校验，取第一个合法的。OpenRC 旧 runtime.env
+	// 自愈后 env 里可能还留着旧的无效哈希/明文，而文件里已是迁移后
+	// 的有效值：以文件为准，不能拿 env 的坏值退出。
+	type candidate struct {
+		value    string
+		fromHash bool
+		source   string
 	}
-	if fromHash {
-		if !app.IsAdminPasswordHash(stored) {
+	var candidates []candidate
+	if explicitHash {
+		candidates = append(candidates, candidate{envHash, true, "env 哈希"})
+	}
+	if explicitPlain {
+		candidates = append(candidates, candidate{envPlain, false, "env 明文"})
+	}
+	if envHash != "" {
+		candidates = append(candidates, candidate{envHash, true, "env 哈希"})
+	}
+	if migratedHash != "" {
+		candidates = append(candidates, candidate{migratedHash, true, "迁移哈希"})
+	}
+	if fileHash != "" {
+		candidates = append(candidates, candidate{fileHash, true, "文件哈希"})
+	}
+	if envPlain != "" {
+		candidates = append(candidates, candidate{envPlain, false, "env 明文"})
+	}
+	if filePlain != "" {
+		candidates = append(candidates, candidate{filePlain, false, "文件明文"})
+	}
+	candidates = append(candidates, candidate{"change-me", false, "默认密码"})
+	for _, c := range candidates {
+		valid := validAdminPlainPassword(c.value)
+		if c.fromHash {
+			valid = app.IsAdminPasswordHash(c.value)
+		}
+		if valid {
+			return c.value, nil
+		}
+		log.Printf("警告：%s无效，尝试下一个密码来源", c.source)
+	}
+	for _, c := range candidates {
+		if c.fromHash {
 			return "", fmt.Errorf("KOTAUI_ADMIN_PASSWORD_HASH 格式无效")
 		}
-		return stored, nil
 	}
-	if !validAdminPlainPassword(stored) {
-		return "", fmt.Errorf("管理员密码至少需要 6 个字符，且不能使用默认密码")
-	}
-	return stored, nil
+	return "", fmt.Errorf("管理员密码至少需要 6 个字符，且不能使用默认密码")
 }
 
 func validAdminPlainPassword(plain string) bool {
@@ -334,18 +359,32 @@ func rewriteRuntimeEnv(path string, transform func([]string) []string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpPath, path)
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	// 目录也要 fsync，否则断电可能丢掉这次 Rename。
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 // runHashPassword 实现 hash-password 子命令：stdin 读密码（去掉末尾换行），
 // 校验后把哈希写到 stdout。
 func runHashPassword(stdin io.Reader, stdout io.Writer) error {
-	body, err := io.ReadAll(io.LimitReader(stdin, 4096))
+	// 多读一点判断超长：超过 4096 字节直接报错，绝不截断后
+	// 哈希出一个与原密码不同的校验值。
+	body, err := io.ReadAll(io.LimitReader(stdin, 4098))
 	if err != nil {
 		return err
 	}
 	plain := strings.TrimSuffix(string(body), "\n")
 	plain = strings.TrimSuffix(plain, "\r")
+	if len(plain) > 4096 {
+		return fmt.Errorf("管理员密码不能超过 4096 字节")
+	}
 	if !validAdminPlainPassword(plain) {
 		return fmt.Errorf("管理员密码至少需要 6 个字符，且不能使用默认密码")
 	}

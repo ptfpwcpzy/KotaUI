@@ -3,21 +3,30 @@ set -eu
 
 RUNTIME_ENV=${KOTAUI_RUNTIME_ENV:-/var/lib/kotaui/runtime.env}
 [ -r "$RUNTIME_ENV" ] || exit 1
-set -a
-. "$RUNTIME_ENV"
-set +a
-# 管理员密码不导出给 certbot 及其 deploy hook 子进程。
-unset KOTAUI_ADMIN_PASSWORD
+# source 时关 set -u：旧版未加引号的哈希行含 $600000，set -u 下
+# source 直接报错，续签永远跑不起来。内部变量先存后恢复。
+_cr_runtime_env=$RUNTIME_ENV
+set -a; set +u; . "$RUNTIME_ENV"; set -u; set +a
+RUNTIME_ENV=$_cr_runtime_env; unset _cr_runtime_env
+# 管理员密码/哈希不导出给 certbot 及其 deploy hook 子进程。
+unset KOTAUI_ADMIN_PASSWORD KOTAUI_ADMIN_PASSWORD_HASH
 CERTBOT_BIN=${KOTAUI_CERTBOT_BIN:-certbot}
 DATA_DIR=${KOTAUI_DATA_DIR:-/var/lib/kotaui}
+PREFIX=${KOTAUI_PREFIX:-/opt/kotaui}
 
 reload_services() {
   if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl try-restart kotaui kotaui-singbox
   elif command -v rc-service >/dev/null 2>&1; then
+    # 与 systemd try-restart 一致：只重启正在运行的服务，
+    # 不把主人手动停掉的服务拉起来。
     rc=0
-    rc-service kotaui restart || rc=1
-    rc-service kotaui-singbox restart || rc=1
+    if rc-service kotaui status >/dev/null 2>&1; then
+      rc-service kotaui restart || rc=1
+    fi
+    if rc-service kotaui-singbox status >/dev/null 2>&1; then
+      rc-service kotaui-singbox restart || rc=1
+    fi
     return "$rc"
   else
     return 1
@@ -34,12 +43,37 @@ LOG_FILE="$DATA_DIR/cert-renew.log"
 STATUS_FILE="$DATA_DIR/certificate-renew.status"
 write_status() {
   tmp="$STATUS_FILE.tmp.$$"
-  if printf '{"state":"%s","message":"%s","updatedAt":%s}\n' "$1" "$2" "$(date +%s)" > "$tmp" 2>/dev/null; then
-    chmod 600 "$tmp" 2>/dev/null || true
+  if install -m 600 /dev/null "$tmp" 2>/dev/null \
+    && printf '{"state":"%s","message":"%s","updatedAt":%s}\n' "$1" "$2" "$(date +%s)" > "$tmp" 2>/dev/null; then
     mv -f "$tmp" "$STATUS_FILE" 2>/dev/null || rm -f "$tmp"
   else
     rm -f "$tmp"
   fi
+}
+
+# 带超时的命令执行：有 timeout 命令就用它；没有（部分 BusyBox 构建）
+# 用后台看门狗兜底，避免 certbot 网络挂死时无限等下去。
+run_timeout() {
+  rt_secs=$1; shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$rt_secs" "$@"
+    return $?
+  fi
+  "$@" &
+  rt_pid=$!
+  ( trap 'kill "$rt_wpid" 2>/dev/null; exit 0' TERM
+    sleep "$rt_secs" & rt_wpid=$!
+    wait "$rt_wpid" 2>/dev/null
+    kill -TERM "$rt_pid" 2>/dev/null
+    sleep 5 & rt_wpid=$!
+    wait "$rt_wpid" 2>/dev/null
+    kill -KILL "$rt_pid" 2>/dev/null ) &
+  rt_watchdog=$!
+  rt_rc=0
+  wait "$rt_pid" || rt_rc=$?
+  kill "$rt_watchdog" 2>/dev/null || true
+  wait "$rt_watchdog" 2>/dev/null || true
+  return "$rt_rc"
 }
 
 certbot_supports_ip() {
@@ -47,39 +81,54 @@ certbot_supports_ip() {
   "$1" --help all 2>&1 | grep -q -- '--ip-address'
 }
 
-# 把实际用的 certbot 路径回写 runtime.env，下次续签/卸载直接用对的。
-record_certbot_bin() {
-  [ -f "$RUNTIME_ENV" ] || return 0
-  rc_q=$(printf "'%s'" "$(printf '%s' "$CERTBOT_BIN" | sed "s/'/'\\\\''/g")" | sed 's/[&|\\]/\\&/g')
-  if grep -q '^[[:space:]]*KOTAUI_CERTBOT_BIN=' "$RUNTIME_ENV"; then
-    sed -i "s|^[[:space:]]*KOTAUI_CERTBOT_BIN=.*|KOTAUI_CERTBOT_BIN=$rc_q|" "$RUNTIME_ENV" || true
+# 原子重写 runtime.env 里一个键（与 kota/install.sh 同一份逻辑）：
+# 单引号转义、去重复键、临时文件 600，不用 sed -i。
+rewrite_runtime_var(){
+  rr_file=$1; rr_key=$2; rr_tmp="$rr_file.tmp.$$"
+  install -m 600 /dev/null "$rr_tmp" || return 1
+  if KOTAUI_REWRITE_KEY=$rr_key KOTAUI_REWRITE_VALUE=$3 awk 'BEGIN{k=ENVIRON["KOTAUI_REWRITE_KEY"]; v=ENVIRON["KOTAUI_REWRITE_VALUE"]; q="\047"; gsub(q, q "\\" q q, v); done=0} $0 ~ "^[[:space:]]*" k "=" { if(!done){print k "=" q v q; done=1} next } {print} END{ if(!done) print k "=" q v q }' "$rr_file" > "$rr_tmp"; then
+    mv -f "$rr_tmp" "$rr_file"
   else
-    printf "KOTAUI_CERTBOT_BIN='%s'\n" "$(printf '%s' "$CERTBOT_BIN" | sed "s/'/'\\\\''/g")" >> "$RUNTIME_ENV" || true
+    rm -f "$rr_tmp"; return 1
   fi
 }
 
+# 把实际用的 certbot 路径回写 runtime.env，下次续签/卸载直接用对的。
+record_certbot_bin() {
+  [ -f "$RUNTIME_ENV" ] || return 0
+  rewrite_runtime_var "$RUNTIME_ENV" KOTAUI_CERTBOT_BIN "$CERTBOT_BIN" || true
+}
+
 # IP 证书续签自愈：旧安装 runtime.env 里记的是系统旧 certbot（不支持
-# --ip-address），或 venv 被删/失效时，在数据目录重建 venv 装新版
-# certbot 并回写路径，主人不用手动处理。域名证书不走这里。
+# --ip-address），或 venv 被删/失效时重建 venv 装新版 certbot 并回写
+# 路径，主人不用手动处理。域名证书不走这里。
+# 新 venv 放程序目录：续签在面板沙箱外以 root 运行它，放数据目录
+# 面板进程能篡改。旧安装数据目录里已有的 venv 还能用就继续用，
+# 不为迁移位置冒续签失败的风险。
 ensure_ip_certbot() {
   if certbot_supports_ip "$CERTBOT_BIN"; then return 0; fi
-  venv="$DATA_DIR/certbot-venv"
+  venv="$PREFIX/certbot-venv"
   if certbot_supports_ip "$venv/bin/certbot"; then
     CERTBOT_BIN="$venv/bin/certbot"
     record_certbot_bin
     return 0
   fi
-  printf '当前 Certbot 不支持 IP 证书，正在数据目录重建专用 Certbot…\n'
+  if certbot_supports_ip "$DATA_DIR/certbot-venv/bin/certbot"; then
+    CERTBOT_BIN="$DATA_DIR/certbot-venv/bin/certbot"
+    record_certbot_bin
+    return 0
+  fi
+  printf '当前 Certbot 不支持 IP 证书，正在程序目录重建专用 Certbot…\n'
   case "$venv" in
-    */certbot-venv) rm -rf "$venv" ;;
+    */certbot-venv) rm -rf "$venv" || return 1 ;;
     *) printf 'Certbot 运行环境路径不安全：%s\n' "$venv" >&2; return 1 ;;
   esac
-  mkdir -p "$DATA_DIR" || { printf '无法创建数据目录：%s\n' "$DATA_DIR" >&2; return 1; }
-  if ! python3 -m venv "$venv"; then
+  install -d -m 755 "$PREFIX" || { printf '无法创建程序目录：%s\n' "$PREFIX" >&2; return 1; }
+  if ! run_timeout 300 python3 -m venv "$venv"; then
     printf '无法创建 Certbot 运行环境，请确认 python3 与 venv 组件已安装。\n' >&2
     return 1
   fi
-  if ! "$venv/bin/pip" install --quiet --upgrade 'certbot>=5.4'; then
+  if ! run_timeout 600 "$venv/bin/pip" install --quiet --upgrade 'certbot>=5.4'; then
     printf '无法安装支持 IP 证书的 Certbot，请检查网络后重试续签。\n' >&2
     return 1
   fi
@@ -90,6 +139,20 @@ ensure_ip_certbot() {
   fi
   record_certbot_bin
   printf '专用 Certbot 已就绪：%s\n' "$CERTBOT_BIN"
+}
+
+# 没有 certbot 账号时 certonly 非交互模式需要邮箱注册账号；
+# 已有账号时传 -m 可能改账号邮箱，所以只在没账号时带上。
+certbot_email_args=''
+prepare_email_args() {
+  certbot_email_args=''
+  case "${KOTAUI_CERT_EMAIL:-}" in
+    ''|*[!A-Za-z0-9._%+@-]*) return 0 ;;
+  esac
+  for ac_dir in /etc/letsencrypt/accounts/*; do
+    if [ -d "$ac_dir" ]; then return 0; fi
+  done
+  certbot_email_args="-m $KOTAUI_CERT_EMAIL --no-eff-email"
 }
 
 renew() {
@@ -106,6 +169,7 @@ case "$self" in
   *[!A-Za-z0-9_@%+=:,./-]*) self_q=$(printf "'%s'" "$(printf '%s' "$self" | sed "s/'/'\\\\''/g")");;
   *) self_q=$self;;
 esac
+prepare_email_args
 
 # Certbot 仅在实际签发或续签成功后调用 deploy hook，避免每次例行检查都重启服务。
 # IP 证书不能走 renew：renew 不从 renewal 配置恢复 ipaddrs，会报
@@ -113,23 +177,66 @@ esac
 # certonly 定向重签，--keep-until-expiring 保证未到期不重签。
 if [ "${KOTAUI_CERT_TYPE:-}" = ip ] && [ -n "${KOTAUI_DOMAIN:-}" ]; then
   ensure_ip_certbot || return 1
-  "$CERTBOT_BIN" certonly --standalone --non-interactive --agree-tos \
-    --keep-until-expiring --preferred-profile shortlived \
+  # shellcheck disable=SC2086
+  run_timeout 900 "$CERTBOT_BIN" certonly --standalone --non-interactive --agree-tos \
+    --keep-until-expiring --preferred-profile shortlived $certbot_email_args \
     --cert-name "$KOTAUI_DOMAIN" --ip-address "$KOTAUI_DOMAIN" \
     --deploy-hook "$self_q --reload-after-renewal"
+elif [ -n "${KOTAUI_DOMAIN:-}" ]; then
+  if [ -r "/etc/letsencrypt/live/$KOTAUI_DOMAIN/fullchain.pem" ]; then
+    # 只续 KotaUI 自己的证书：renew 不带 --cert-name 会续系统上
+    # 全部证书，别的证书失败也会让本次续签报失败、hook 还会
+    # 重启 KotaUI 服务。
+    run_timeout 900 "$CERTBOT_BIN" renew --quiet --cert-name "$KOTAUI_DOMAIN" \
+      --deploy-hook "$self_q --reload-after-renewal"
+  else
+    # 证书文件没了（误删/letsencrypt 目录被清）：renew 无从续起，
+    # 直接按安装时的方式重新申请，恢复自动续签链。
+    printf '未找到现有证书，正在重新申请域名证书…\n'
+    # shellcheck disable=SC2086
+    run_timeout 900 "$CERTBOT_BIN" certonly --standalone --non-interactive --agree-tos \
+      --keep-until-expiring $certbot_email_args -d "$KOTAUI_DOMAIN" \
+      --deploy-hook "$self_q --reload-after-renewal"
+  fi
 else
-  "$CERTBOT_BIN" renew --quiet --deploy-hook "$self_q --reload-after-renewal"
+  run_timeout 900 "$CERTBOT_BIN" renew --quiet --deploy-hook "$self_q --reload-after-renewal"
 fi
 }
 
 mkdir -p "$DATA_DIR" 2>/dev/null || true
+# 续签互斥：定时、面板手动、菜单、更新后触发可能撞在一起，
+# certbot 自己的锁只会让后到者报错，状态文件还会被后到者覆盖
+# 成失败。后到者直接跳过（先到者在跑同一件事），不写状态。
+if command -v flock >/dev/null 2>&1 && { exec 8>"$DATA_DIR/cert-renew.lock"; } 2>/dev/null; then
+  if ! flock -n 8 2>/dev/null; then
+    printf '已有证书续签检查在运行，本次跳过。\n'
+    exit 0
+  fi
+fi
+write_status running '正在检查证书续签条件…'
+# 日志超过 1MB 只保留最后 256KB（在续签锁内做，不和别的续签撞）。
+if [ -f "$LOG_FILE" ]; then
+  log_size=$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)
+  case "$log_size" in ''|*[!0-9]*) log_size=0;; esac
+  if [ "$log_size" -gt 1048576 ]; then
+    if tail -c 262144 "$LOG_FILE" > "$LOG_FILE.trim.$$" 2>/dev/null; then
+      chmod 600 "$LOG_FILE.trim.$$" 2>/dev/null || true
+      mv -f "$LOG_FILE.trim.$$" "$LOG_FILE"
+    else
+      rm -f "$LOG_FILE.trim.$$"
+    fi
+  fi
+fi
 rc=0
-if ( >> "$LOG_FILE" ) 2>/dev/null; then
+# 日志文件以 600 创建（umask 077），不留先 644 后 chmod 的窗口。
+# renew 子进程关掉锁 fd 8：deploy hook 重启的守护进程不能继承
+# 锁 fd，否则续签锁永远不释放。
+if ( umask 077; >> "$LOG_FILE" ) 2>/dev/null; then
   chmod 600 "$LOG_FILE" 2>/dev/null || true
   printf '\n[%s] 续签检查开始\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$LOG_FILE" || true
-  renew >> "$LOG_FILE" 2>&1 || rc=$?
+  ( exec 8>&-; renew ) >> "$LOG_FILE" 2>&1 || rc=$?
 else
-  renew || rc=$?
+  ( exec 8>&-; renew ) || rc=$?
 fi
 if [ "$rc" -eq 0 ]; then
   write_status success '证书续签检查完成；若证书已更新，面板与核心已自动重载。'

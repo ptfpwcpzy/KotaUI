@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -8,6 +9,19 @@ import (
 	"path/filepath"
 	"time"
 )
+
+// commandOutputTimeout 带超时执行命令并返回合并输出：systemctl 等
+// 外部命令挂死时不能把面板请求无限拖住。
+func commandOutputTimeout(timeout time.Duration, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
+
+func runCommandTimeout(timeout time.Duration, name string, args ...string) error {
+	_, err := commandOutputTimeout(timeout, name, args...)
+	return err
+}
 
 const serviceRecoveryTimeout = 12 * time.Second
 
@@ -45,14 +59,16 @@ func (a *App) removeUnusedDistroSingBox() {
 	if filepath.Base(bin) != "sing-box-v2ray" || !filePresent(bin) {
 		return
 	}
-	if exec.Command("apk", "info", "-e", "sing-box").Run() == nil {
-		if err := exec.Command("apk", "del", "--no-cache", "sing-box").Run(); err != nil {
+	if runCommandTimeout(30*time.Second, "apk", "info", "-e", "sing-box") == nil {
+		if err := runCommandTimeout(120*time.Second, "apk", "del", "--no-cache", "sing-box"); err != nil {
 			log.Printf("未能移除系统 sing-box 包：%v", err)
 		}
 		return
 	}
-	if exec.Command("dpkg", "-s", "sing-box").Run() == nil {
-		cmd := exec.Command("apt-get", "remove", "-y", "sing-box")
+	if runCommandTimeout(30*time.Second, "dpkg", "-s", "sing-box") == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "apt-get", "remove", "-y", "sing-box")
 		cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
 		if err := cmd.Run(); err != nil {
 			log.Printf("未能移除系统 sing-box 包：%v", err)

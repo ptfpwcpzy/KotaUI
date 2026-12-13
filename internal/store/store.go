@@ -30,13 +30,38 @@ func Open(dataDir, domain string) (*Store, error) {
 	s := &Store{path: path, key: key}
 	bytes, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		s.data = config.DefaultState(domain)
+		// 主文件缺失但备份还在（误删/更新中途被杀）：从备份恢复，
+		// 不能建一份新 state 把用户数据冲掉。
+		bakBytes, bakErr := os.ReadFile(s.path + ".bak")
+		if bakErr != nil {
+			if errors.Is(bakErr, os.ErrNotExist) {
+				s.data = config.DefaultState(domain)
+				return s, s.saveLocked()
+			}
+			return nil, bakErr
+		}
+		bakData, _, _, bakErr := s.loadState(bakBytes)
+		if bakErr != nil {
+			return nil, bakErr
+		}
+		log.Printf("store: state.json missing; recovered from state.json.bak")
+		s.data = bakData
+		if s.data.Inbounds == nil {
+			s.data.Inbounds = []config.Inbound{}
+		}
+		if s.data.Clients == nil {
+			s.data.Clients = []config.Client{}
+		}
+		if s.data.TrafficCounters == nil {
+			s.data.TrafficCounters = map[string]config.TrafficCounters{}
+		}
 		return s, s.saveLocked()
 	}
 	if err != nil {
 		return nil, err
 	}
 	data, migrated, _, err := s.loadState(bytes)
+	recovered := false
 	if err != nil {
 		// 主文件已损坏：尝试用上一份备份启动，只有两者都坏才报错。
 		// 但主文件是解密失败（不是 JSON 损坏）时，备份里必须有能解开的
@@ -55,6 +80,7 @@ func Open(dataDir, domain string) (*Store, error) {
 		}
 		log.Printf("store: state.json is corrupt (%v); recovered from state.json.bak", err)
 		data, migrated = bakData, bakMigrated
+		recovered = true
 	}
 	s.data = data
 	if s.data.Inbounds == nil {
@@ -63,7 +89,9 @@ func Open(dataDir, domain string) (*Store, error) {
 	if s.data.Clients == nil {
 		s.data.Clients = []config.Client{}
 	}
-	needsSave := migrated
+	// 从备份恢复时立刻把好数据写回主文件（backup 不会拿损坏的
+	// 主文件覆盖好备份，见 backup）。
+	needsSave := migrated || recovered
 	if s.data.TrafficCounters == nil {
 		s.data.TrafficCounters = map[string]config.TrafficCounters{}
 		needsSave = true
@@ -184,8 +212,9 @@ func (s *Store) save(state config.State) error {
 }
 
 // backup 把现有 state.json 拷一份到 state.json.bak；主文件不存在时不做任何事。
-// 旧明文备份先加密再写，磁盘上不留明文备份；已加密的直接原样拷；
-// 读不懂的旧文件（已损坏）原样拷，不丢数据。
+// 旧明文备份先加密再写，磁盘上不留明文备份；已加密的直接原样拷。
+// 主文件已损坏/解不开时绝不覆盖 .bak：那份备份可能是最后的好数据，
+// 恢复保存时拿损坏主文件盖掉它就全丢了。
 func (s *Store) backup() error {
 	body, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -193,6 +222,10 @@ func (s *Store) backup() error {
 	}
 	if err != nil {
 		return err
+	}
+	if _, _, _, err := s.loadState(body); err != nil {
+		log.Printf("store: state.json unreadable (%v); keeping existing state.json.bak", err)
+		return nil
 	}
 	var disk config.State
 	if err := json.Unmarshal(body, &disk); err == nil && hasPlaintext(disk) {

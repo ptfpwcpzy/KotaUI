@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -9,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // 客户端限速用 Linux tc + HTB 实现：sing-box 核心没有按用户限速，
@@ -48,7 +50,10 @@ type trafficShaper struct {
 func newTrafficShaper() *trafficShaper {
 	return &trafficShaper{
 		run: func(name string, args ...string) (string, error) {
-			out, err := exec.Command(name, args...).CombinedOutput()
+			// tc/ip 挂死不能把限速同步（持锁）无限拖住。
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 			return string(out), err
 		},
 		applied: map[string]int{},
@@ -70,7 +75,11 @@ func (s *trafficShaper) Sync(desired map[string]int) error {
 		return nil
 	}
 	if len(desired) == 0 {
-		s.teardownLocked()
+		// teardown 失败不更新 applied：下一拍还会重试，
+		// 不能把没拆掉的规则当成已拆。
+		if err := s.teardownLocked(); err != nil {
+			return err
+		}
 		return nil
 	}
 	if err := s.setupLocked(); err != nil {
@@ -85,16 +94,36 @@ func (s *trafficShaper) Sync(desired map[string]int) error {
 
 // teardownLocked 拆掉我们建的全部限速规则：主网卡根 qdisc 与入向 qdisc、
 // ifb0 根 qdisc。网卡根 qdisc 不是我们自己的时不动它。
-func (s *trafficShaper) teardownLocked() {
-	if s.iface != "" {
-		if out, err := s.run("tc", "qdisc", "show", "dev", s.iface); err == nil && !foreignRootQdisc(out) {
-			s.run("tc", "qdisc", "del", "dev", s.iface, "root")
-			s.run("tc", "qdisc", "del", "dev", s.iface, "ingress")
+func (s *trafficShaper) teardownLocked() error {
+	var firstErr error
+	del := func(args ...string) {
+		out, err := s.run("tc", args...)
+		if err != nil && !teardownAlreadyGone(out) && firstErr == nil {
+			firstErr = fmt.Errorf("tc %s 失败：%s", strings.Join(args, " "), strings.TrimSpace(out))
 		}
 	}
-	s.run("tc", "qdisc", "del", "dev", shaperIFBDevice, "root")
+	if s.iface != "" {
+		if out, err := s.run("tc", "qdisc", "show", "dev", s.iface); err == nil && !foreignRootQdisc(out) {
+			del("qdisc", "del", "dev", s.iface, "root")
+			del("qdisc", "del", "dev", s.iface, "ingress")
+		}
+	}
+	del("qdisc", "del", "dev", shaperIFBDevice, "root")
+	if firstErr != nil {
+		return firstErr
+	}
 	s.ifbReady = false
 	s.applied = map[string]int{}
+	return nil
+}
+
+// teardownAlreadyGone 判断删除失败是不是因为规则本来就不存在。
+func teardownAlreadyGone(output string) bool {
+	lower := strings.ToLower(output)
+	return strings.Contains(lower, "no such") ||
+		strings.Contains(lower, "cannot find") ||
+		strings.Contains(lower, "does not exist") ||
+		strings.Contains(lower, "invalid argument")
 }
 
 func sameSpeedMap(a, b map[string]int) bool {
@@ -268,9 +297,16 @@ func (s *trafficShaper) addHTBSkeletonLocked(dev, handle string) error {
 
 // addIPRulesLocked 给每个 IP 建一个 HTB 类并挂 filter：出口按目标 IP
 // 匹配（服务器发给用户的包），IFB 上按来源 IP 匹配（用户发来的包）。
+// shaperDefaultClass 是默认类（不限速流量）的类号，IP 类必须避开：
+// 从 10 递增到第 21 个 IP 正好撞上 30，建类失败整棵树重建失败。
+const shaperDefaultClass = 30
+
 func (s *trafficShaper) addIPRulesLocked(dev, handle string, desired map[string]int, ingress bool) error {
 	classID := shaperFirstClass
 	for _, ip := range sortedSpeedIPs(desired) {
+		if classID == shaperDefaultClass {
+			classID++
+		}
 		rate := kbpsToTCRate(desired[ip])
 		flow := fmt.Sprintf("%s%d", handle, classID)
 		if err := s.runErr("tc", "class", "add", "dev", dev, "parent", handle+"1", "classid", flow, "htb", "rate", rate, "ceil", rate); err != nil {

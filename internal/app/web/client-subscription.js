@@ -28,13 +28,17 @@
     const randomOption = `<div class="access-toggle"><div><b>随机订阅标识</b></div><label class="switch" title="随机订阅标识"><input type="checkbox" name="randomSubscriptionSuffix" ${randomOn ? 'checked' : ''}><span></span></label></div>`;
     const speedOn = Boolean(existing?.speedLimitEnabled);
     const speedOption = `<div class="access-toggle"><div><b>限速</b><small>开启后限制为 100 KB/s，网页和视频会变慢</small></div><label class="switch" title="限速"><input type="checkbox" name="speedLimit" ${speedOn ? 'checked' : ''}><span></span></label></div>`;
-    window.openModal(`<h2>${existing ? '编辑客户端' : '新增客户端'}</h2><form id="clientForm" class="fields"><label>用户名<input name="username" required pattern="[A-Za-z0-9_-]{3,32}" value="${window.esc(existing?.username || '')}" placeholder="3–32 位字母、数字、下划线或连字符"></label><label class="full">绑定入站<div class="badges" style="margin-top:7px">${enabled.map((inbound) => `<label class="badge"><input type="checkbox" name="inbound" value="${inbound.id}" ${!existing || (existing.inboundIds || []).includes(inbound.id) ? 'checked' : ''} style="width:auto;margin:0 5px 0 0"> ${window.esc(inbound.name)} · ${window.esc(window.protocolName(inbound.type))}</label>`).join('')}</div></label>${randomOption}${speedOption}<label>总流量上限（GiB，0 为不限）<input name="total" type="number" min="0" value="${existing ? ((existing.totalLimitBytes || 0) / 1073741824) : 0}"></label><label>自然月流量（GiB，0 为不限）<input name="monthly" type="number" min="0" value="${existing ? ((existing.monthlyLimitBytes || 0) / 1073741824) : 0}"></label><label>自然日流量（GiB，0 为不限）<input name="daily" type="number" min="0" value="${existing ? ((existing.dailyLimitBytes || 0) / 1073741824) : 0}"></label>${expiryPicker(existing)}<label>同时在线 IP 数 <span class="sub">0 为不限</span><input name="maxOnlineIps" type="number" min="0" value="${existing?.maxOnlineIps || 0}"></label></form><div class="dialog-actions"><button class="alt" onclick="closeModal()">取消</button><button class="primary" onclick="document.querySelector('#clientForm').requestSubmit()">${existing ? '保存修改' : '创建客户端'}</button></div>`);
+    window.openModal(`<h2>${existing ? '编辑客户端' : '新增客户端'}</h2><form id="clientForm" class="fields"><label>用户名<input name="username" required pattern="[A-Za-z0-9_-]{3,32}" value="${window.esc(existing?.username || '')}" placeholder="3–32 位字母、数字、下划线或连字符"></label><label class="full">绑定入站<div class="badges" style="margin-top:7px">${enabled.map((inbound) => `<label class="badge"><input type="checkbox" name="inbound" value="${inbound.id}" ${!existing || (existing.inboundIds || []).includes(inbound.id) ? 'checked' : ''} style="width:auto;margin:0 5px 0 0"> ${window.esc(inbound.name)} · ${window.esc(window.protocolName(inbound.type))}</label>`).join('')}</div></label>${randomOption}${speedOption}<label>总流量上限（GiB，0 为不限）<input name="total" type="number" min="0" step="any" value="${existing ? Number(((existing.totalLimitBytes || 0) / 1073741824).toFixed(6)) : 0}"></label><label>自然月流量（GiB，0 为不限）<input name="monthly" type="number" min="0" step="any" value="${existing ? Number(((existing.monthlyLimitBytes || 0) / 1073741824).toFixed(6)) : 0}"></label><label>自然日流量（GiB，0 为不限）<input name="daily" type="number" min="0" step="any" value="${existing ? Number(((existing.dailyLimitBytes || 0) / 1073741824).toFixed(6)) : 0}"></label>${expiryPicker(existing)}<label>同时在线 IP 数 <span class="sub">0 为不限</span><input name="maxOnlineIps" type="number" min="0" step="1" value="${existing?.maxOnlineIps || 0}"></label></form><div class="dialog-actions"><button class="alt" onclick="closeModal()">取消</button><button class="primary" onclick="document.querySelector('#clientForm').requestSubmit()">${existing ? '保存修改' : '创建客户端'}</button></div>`);
     document.querySelector('#clientForm').onsubmit = async (event) => {
       event.preventDefault();
+      const submitButton = document.querySelector('.dialog-actions .primary');
+      if (submitButton?.disabled) return;
+      if (submitButton) submitButton.disabled = true;
       try {
         const form = new FormData(event.target);
         const input = Object.fromEntries(form);
         input.inboundIds = form.getAll('inbound');
+        if (!input.inboundIds.length) throw new Error('至少选择一个入站');
         input.totalLimitBytes = Math.round(Number(input.total || 0) * 1073741824);
         input.monthlyLimitBytes = Math.round(Number(input.monthly || 0) * 1073741824);
         input.dailyLimitBytes = Math.round(Number(input.daily || 0) * 1073741824);
@@ -44,12 +48,14 @@
         if (['year', 'month', 'day'].includes(input.expiryUnit) && (!Number.isInteger(input.expiryAmount) || input.expiryAmount < 1 || input.expiryAmount > 9999)) throw new Error('请填写有效期数量（1–9999）');
         input.randomSubscriptionSuffix = form.get('randomSubscriptionSuffix') === 'on';
         input.speedLimitEnabled = form.get('speedLimit') === 'on';
+        input.speedLimitKBps = existing?.speedLimitKBps || 0;
         const client = await window.api(existing ? `/api/clients/${existing.id}` : '/api/clients', {method: existing ? 'PATCH' : 'POST', body: JSON.stringify(input)});
         window.closeModal();
         await window.load();
         window.clientDetail(existing?.id || client.id);
         window.toast(existing ? '客户端已保存' : '客户端已创建');
       } catch (error) {
+        if (submitButton) submitButton.disabled = false;
         window.toast(error.message);
       }
     };

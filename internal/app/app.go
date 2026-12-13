@@ -4,16 +4,22 @@ import (
 	"compress/gzip"
 	"embed"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/ptfpwcpzy/KotaUI/internal/config"
+	"github.com/ptfpwcpzy/KotaUI/internal/proxy"
 	"github.com/ptfpwcpzy/KotaUI/internal/store"
 )
 
@@ -29,6 +35,7 @@ type App struct {
 	trafficMu           sync.Mutex
 	lastTrafficSync     time.Time
 	lastTrafficSave     time.Time
+	trafficDirty        bool // 内存流量比磁盘新（批量落盘未刷）
 	trafficSyncInterval time.Duration
 	updateMu            sync.Mutex
 	updateRunning       bool
@@ -70,8 +77,36 @@ func New(runtime config.Runtime) (*App, error) {
 	if runtime.SingBoxConfig == "" {
 		runtime.SingBoxConfig = path.Join(runtime.DataDir, "sing-box", "config.json")
 	}
+	if err := validateRuntimePorts(runtime); err != nil {
+		return nil, err
+	}
+	if err := validatePanelPath(runtime.PanelPath, ""); err != nil {
+		return nil, err
+	}
 	s, err := store.Open(runtime.DataDir, runtime.Domain)
 	if err != nil {
+		return nil, err
+	}
+	// Settings.Domain 与 runtime.Domain（安装时绑定）同步：域名/IP 变更后
+	// 旧 state 里的值会让站点排行排除、证书校验等判断错位。
+	// 订阅路径非法（与系统路由/面板路径冲突等）时回落默认并落盘，
+	// 免得 Handler 注册重复 pattern panic、面板起不来。
+	settings := s.Snapshot().Settings
+	subscriptionPath := config.NormalizePath(settings.SubscriptionPath)
+	if !validSubscriptionPath(subscriptionPath, runtime.PanelPath) {
+		log.Printf("订阅路径 %q 无效，回落默认 /kota-sub", settings.SubscriptionPath)
+		subscriptionPath = "/kota-sub"
+	}
+	if settings.Domain != runtime.Domain || settings.SubscriptionPath != subscriptionPath {
+		if err := s.Update(func(state *config.State) error {
+			state.Settings.Domain = runtime.Domain
+			state.Settings.SubscriptionPath = subscriptionPath
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if err := validatePanelPath(runtime.PanelPath, subscriptionPath); err != nil {
 		return nil, err
 	}
 	if err := normalizeProtocolSecrets(s, runtime.SingBoxBin); err != nil {
@@ -80,10 +115,44 @@ func New(runtime config.Runtime) (*App, error) {
 	if err := writeAndValidateConfig(s.Snapshot(), runtime); err != nil {
 		return nil, err
 	}
+	key, err := sessionKey(runtime)
+	if err != nil {
+		return nil, err
+	}
 	// Keep the monotonic clock reading from time.Now(); converting to UTC strips
 	// it, which would make panel uptime jump when the system wall clock changes.
 	now := time.Now()
-	return &App{runtime: runtime, store: s, key: sessionKey(runtime), trafficSyncInterval: 15 * time.Second, pings: newPingManager(runtime.DataDir), startedAt: now, sniProbe: probeSNI, loginFails: map[string]loginAttempt{}, shaper: newTrafficShaper()}, nil
+	return &App{runtime: runtime, store: s, key: key, trafficSyncInterval: 15 * time.Second, pings: newPingManager(runtime.DataDir), startedAt: now, sniProbe: probeSNI, loginFails: map[string]loginAttempt{}, shaper: newTrafficShaper()}, nil
+}
+
+// validateRuntimePorts 校验面板/订阅/统计/clash 四个端口互不冲突：
+// clash 端口是 stats+1（stats=65535 时回落 19091），撞上谁核心都起不来。
+func validateRuntimePorts(runtime config.Runtime) error {
+	ports := map[int]string{}
+	add := func(port int, name string) error {
+		if port < 1 || port > 65535 {
+			return fmt.Errorf("%s端口 %d 无效", name, port)
+		}
+		if other, exists := ports[port]; exists {
+			return fmt.Errorf("%s端口 %d 与%s端口冲突", name, port, other)
+		}
+		ports[port] = name
+		return nil
+	}
+	if _, portText, err := net.SplitHostPort(runtime.Listen); err == nil {
+		if port, convErr := strconv.Atoi(portText); convErr == nil && port != 0 {
+			if err := add(port, "面板"); err != nil {
+				return err
+			}
+		}
+	}
+	if err := add(runtime.SubscriptionPort, "订阅"); err != nil {
+		return err
+	}
+	if err := add(runtime.StatsPort, "流量统计"); err != nil {
+		return err
+	}
+	return add(proxy.ClashPort(runtime.StatsPort), "实时流量预览")
 }
 
 func (a *App) Handler() http.Handler {
@@ -147,7 +216,7 @@ func (a *App) Serve() error {
 func writeStaticBody(w http.ResponseWriter, r *http.Request, body []byte, contentType string) {
 	w.Header().Set("content-type", contentType)
 	if r == nil || r.Method != http.MethodGet ||
-		!strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") ||
+		!acceptsGzip(r.Header.Get("Accept-Encoding")) ||
 		strings.HasPrefix(contentType, "image/") {
 		_, _ = w.Write(body)
 		return
@@ -180,9 +249,44 @@ func (a *App) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": config.Version})
 }
 
+// decodeJSON 严格解码：未知字段与尾随数据都报错。前端多传的表单
+// 原始字段已在各请求结构体里声明兼容（见 clientCreateRequest）。
 func decodeJSON(r *http.Request, target any) error {
 	defer r.Body.Close()
-	return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(target)
+	decoder := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if decoder.More() {
+		return errors.New("请求体包含多余数据")
+	}
+	return nil
+}
+
+// acceptsGzip 解析 Accept-Encoding 的 q 值：gzip;q=0 表示明确不要，
+// 不能只看子串。* 通配在没有显式 gzip 条目时生效。
+func acceptsGzip(header string) bool {
+	star := false
+	for _, part := range strings.Split(header, ",") {
+		fields := strings.Split(strings.TrimSpace(part), ";")
+		name := strings.ToLower(strings.TrimSpace(fields[0]))
+		q := 1.0
+		for _, param := range fields[1:] {
+			if value, ok := strings.CutPrefix(strings.TrimSpace(param), "q="); ok {
+				if parsed, err := strconv.ParseFloat(value, 64); err == nil {
+					q = parsed
+				}
+			}
+		}
+		switch name {
+		case "gzip":
+			return q > 0
+		case "*":
+			star = q > 0
+		}
+	}
+	return star
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

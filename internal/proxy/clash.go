@@ -3,10 +3,16 @@ package proxy
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
+
+// ensureClashSecretMu 串行化 secret 的检查/生成，防并发各生成一份、
+// 配置里写的与文件里的对不上。
+var ensureClashSecretMu sync.Mutex
 
 // ClashPort returns the loopback port for the clash API controller, derived
 // from the stats port so no extra configuration knob is needed. The
@@ -38,18 +44,29 @@ func EnsureClashSecret(dataDir string) (string, error) {
 	if dataDir == "" {
 		return "", os.ErrInvalid
 	}
+	ensureClashSecretMu.Lock()
+	defer ensureClashSecretMu.Unlock()
 	path := ClashSecretFile(dataDir)
-	if raw, err := os.ReadFile(path); err == nil {
+	raw, err := os.ReadFile(path)
+	if err == nil {
 		if secret := strings.TrimSpace(string(raw)); secret != "" {
 			return secret, nil
 		}
+		// 文件存在但为空：下面重新生成覆盖。
+	} else if !errors.Is(err, os.ErrNotExist) {
+		// 读失败（权限等）不是“没有 secret”，重新生成覆盖会让
+		// 已运行核心与面板脱节；如实报错。
+		return "", err
 	}
 	secret := make([]byte, 16)
 	if _, err := rand.Read(secret); err != nil {
 		return "", err
 	}
 	encoded := hex.EncodeToString(secret)
-	if err := os.WriteFile(path, []byte(encoded), 0600); err != nil {
+	if err := os.MkdirAll(dataDir, 0700); err != nil {
+		return "", err
+	}
+	if err := writeFileAtomic(path, []byte(encoded), 0600); err != nil {
 		return "", err
 	}
 	return encoded, nil

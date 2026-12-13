@@ -5,11 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net"
 	"net/http"
 	"reflect"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/ptfpwcpzy/KotaUI/internal/config"
@@ -113,6 +111,13 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := a.startSettingsApply(func(s *config.State) error {
+		// 落盘时按最新 state 复查落地冲突，防 normalize 与提交之间
+		// 有入站/客户端被改出冲突。
+		if incoming.Relay != nil && incoming.Relay.Enabled && incoming.Relay.Role == "landing" {
+			if err := a.validateRelayLanding(*incoming.Relay, *s); err != nil {
+				return err
+			}
+		}
 		if incoming.RealityCandidates != nil {
 			s.Settings.RealityCandidates = incoming.RealityCandidates
 		}
@@ -344,11 +349,16 @@ func (a *App) normalizeRelay(incoming config.RelaySettings) (config.RelaySetting
 	}
 	relay.Categories = categories
 	if relay.Role == "transit" {
-		if relay.Host == "" {
-			return config.RelaySettings{}, errors.New("中转机需要填写落地机地址")
+		host, err := normalizeRelayHost(relay.Host)
+		if err != nil {
+			return config.RelaySettings{}, err
 		}
+		relay.Host = host
 		if relay.Port < 1 || relay.Port > 65535 {
 			return config.RelaySettings{}, errors.New("中转端口无效")
+		}
+		if relay.Username == "" || relay.Password == "" {
+			return config.RelaySettings{}, errors.New("中转机需要填写落地机账号和密码")
 		}
 		return relay, nil
 	}
@@ -358,16 +368,17 @@ func (a *App) normalizeRelay(incoming config.RelaySettings) (config.RelaySetting
 		relay.Port = previous.Port
 		relay.Username = previous.Username
 		relay.Password = previous.Password
+		if err := a.validateRelayLanding(relay, snapshot); err != nil {
+			return config.RelaySettings{}, err
+		}
 		return relay, nil
 	}
 	used := map[int]bool{}
 	for _, inbound := range snapshot.Inbounds {
 		used[inbound.Port] = true
 	}
-	if _, port, err := net.SplitHostPort(a.runtime.Listen); err == nil {
-		if value, err := strconv.Atoi(port); err == nil {
-			used[value] = true
-		}
+	for port := range reservedServicePorts(a.runtime) {
+		used[port] = true
 	}
 	if relay.Port < 1 || relay.Port > 65535 {
 		if previous.Role == "landing" && previous.Port >= 1 && previous.Port <= 65535 {
@@ -385,6 +396,9 @@ func (a *App) normalizeRelay(incoming config.RelaySettings) (config.RelaySetting
 			relay.Username = previous.Username
 		} else {
 			relay.Username = "relay-" + config.RandomLetters(6)
+			for relayUsernameTaken(relay.Username, snapshot) {
+				relay.Username = "relay-" + config.RandomLetters(6)
+			}
 		}
 	}
 	if relay.Password == "" {
@@ -394,7 +408,31 @@ func (a *App) normalizeRelay(incoming config.RelaySettings) (config.RelaySetting
 			relay.Password = config.RandomHex(7)
 		}
 	}
+	if err := a.validateRelayLanding(relay, snapshot); err != nil {
+		return config.RelaySettings{}, err
+	}
 	return relay, nil
+}
+
+// validateRelayLanding 启用落地前的冲突校验：端口不能撞入站/保留端口，
+// 账号不能与已有客户端重名（否则流量统计双记到同一用户名下）。
+func (a *App) validateRelayLanding(relay config.RelaySettings, snapshot config.State) error {
+	if err := validateRelayLandingPort(relay.Port, a.runtime, snapshot); err != nil {
+		return err
+	}
+	if relayUsernameTaken(relay.Username, snapshot) {
+		return fmt.Errorf("中转账号 %q 与已有客户端重名，请先改客户端用户名", relay.Username)
+	}
+	return nil
+}
+
+func relayUsernameTaken(username string, snapshot config.State) bool {
+	for _, client := range snapshot.Clients {
+		if client.Username == username {
+			return true
+		}
+	}
+	return false
 }
 
 // mergeDisabledRelay 关闭中转时保留配置：以已存为底，叠加 incoming 的

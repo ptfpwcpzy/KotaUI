@@ -70,7 +70,7 @@ func TestHostAddressCopyOnClick(t *testing.T) {
 	for _, want := range []string{
 		`<span onclick="copyText(this)" title="点击复制">${esc(a)}</span>`,
 		"function copyText(el){const sel=getSelection();if(sel&&!sel.isCollapsed)return;",
-		"navigator.clipboard.writeText(el.textContent)",
+		"writeClipboard(el.textContent)",
 		"||'<span>无</span>'",
 		".host-addrs span[onclick]{cursor:pointer}",
 	} {

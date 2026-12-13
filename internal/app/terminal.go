@@ -81,6 +81,20 @@ func (a *App) releaseTerminalSlot() {
 	}
 }
 
+// terminalEnv 构造终端环境：剔除管理员密码相关 env，避免 shell 里
+// 一句 env 就把密码校验值/明文漏出来。
+func terminalEnv() []string {
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.Contains(strings.ToUpper(key), "ADMIN_PASSWORD") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, "TERM=xterm-256color")
+}
+
 func terminalShell() string {
 	if _, err := os.Stat("/bin/bash"); err == nil {
 		return "/bin/bash"
@@ -138,7 +152,7 @@ func (a *App) terminal(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	cmd := exec.Command(terminalShell())
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	cmd.Env = terminalEnv()
 	cmd.Dir = terminalWorkDir()
 	ptmx, err := pty.Start(cmd)
 	if err != nil {

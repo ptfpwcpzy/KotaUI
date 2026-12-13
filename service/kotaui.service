@@ -12,7 +12,10 @@ RestartSec=3
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
+# ProtectSystem=full 不覆盖 /opt：面板二进制/核心/构建脚本单独设只读，
+# 面板进程（及面板终端）不能改掉会被沙箱外 unit 以 root 执行的文件。
 ProtectSystem=full
+ReadOnlyPaths=/opt/kotaui
 ReadWritePaths=/var/lib/kotaui
 MemoryMax=120M
 TasksMax=64

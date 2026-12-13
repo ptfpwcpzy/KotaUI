@@ -381,18 +381,28 @@ func TestSiteLedgerSkipsInvalidRecords(t *testing.T) {
 	}
 }
 
-// 单行超限导致 scanner 出错时中止聚合且不推进偏移。
+// 超长毒行跳过并推进偏移，后面的正常记录照常聚合，不能卡死。
 func TestSiteLedgerScannerErrorDoesNotAdvanceOffset(t *testing.T) {
 	dataDir := t.TempDir()
 	now := time.Now()
 	huge := siteRecordLine("alice", strings.Repeat("a", 2<<20)+".example.com", 1, 1, now.Unix()-60, now.Unix())
-	writeSiteRecordLines(t, dataDir, []string{huge})
-	if err := aggregateSiteRecordsOnce(dataDir, "", "", now, true); err == nil {
-		t.Fatal("oversized line must abort aggregation")
+	good := siteRecordLine("alice", "youtube.com", 100, 200, now.Unix()-60, now.Unix())
+	writeSiteRecordLines(t, dataDir, []string{huge, good})
+	if err := aggregateSiteRecordsOnce(dataDir, "", "", now, true); err != nil {
+		t.Fatal(err)
 	}
 	offset, err := readSiteOffset(dataDir)
-	if err != nil || offset != 0 {
-		t.Fatalf("offset must not advance on scanner error: %d, %v", offset, err)
+	if err != nil || offset == 0 {
+		t.Fatalf("offset must advance past poison line: %d, %v", offset, err)
+	}
+	day := now.In(config.PanelLocation).Format("2006-01-02")
+	ledger, err := loadDaySiteLedger(dataDir, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	totals := ledger.Services["alice"]["youtube"]
+	if totals == nil || totals.Upload != 100 || totals.Download != 200 {
+		t.Fatalf("record after poison line must count: %#v", totals)
 	}
 }
 

@@ -105,33 +105,42 @@ func TestLoginWithPlaintextPassword(t *testing.T) {
 }
 
 func TestSessionSurvivesRestartWithSameCredentials(t *testing.T) {
-	runtime := config.Runtime{AdminUser: "admin", AdminPassword: "pbkdf2-sha256$600000$c2FsdA==$a2V5", DataDir: "/var/lib/kotaui"}
-	before := &App{key: sessionKey(runtime)}
+	runtime := config.Runtime{AdminUser: "admin", AdminPassword: "pbkdf2-sha256$600000$c2FsdA==$a2V5", DataDir: t.TempDir()}
+	before := &App{key: mustSessionKey(t, runtime)}
 	cookie := before.signSession(time.Now().Add(30 * 24 * time.Hour))
-	after := &App{key: sessionKey(runtime)}
+	after := &App{key: mustSessionKey(t, runtime)}
 	if !after.verifySession(cookie) {
 		t.Fatal("session invalid after restart with same credentials")
 	}
 }
 
 func TestSessionInvalidAfterPasswordChange(t *testing.T) {
-	runtime := config.Runtime{AdminUser: "admin", AdminPassword: "old-password", DataDir: "/var/lib/kotaui"}
-	before := &App{key: sessionKey(runtime)}
+	runtime := config.Runtime{AdminUser: "admin", AdminPassword: "old-password", DataDir: t.TempDir()}
+	before := &App{key: mustSessionKey(t, runtime)}
 	cookie := before.signSession(time.Now().Add(30 * 24 * time.Hour))
 	runtime.AdminPassword = "new-password"
-	after := &App{key: sessionKey(runtime)}
+	after := &App{key: mustSessionKey(t, runtime)}
 	if after.verifySession(cookie) {
 		t.Fatal("session still valid after password change")
 	}
 }
 
 func TestSessionInvalidAfterUsernameChange(t *testing.T) {
-	runtime := config.Runtime{AdminUser: "admin", AdminPassword: "same-password", DataDir: "/var/lib/kotaui"}
-	before := &App{key: sessionKey(runtime)}
+	runtime := config.Runtime{AdminUser: "admin", AdminPassword: "same-password", DataDir: t.TempDir()}
+	before := &App{key: mustSessionKey(t, runtime)}
 	cookie := before.signSession(time.Now().Add(30 * 24 * time.Hour))
 	runtime.AdminUser = "owner"
-	after := &App{key: sessionKey(runtime)}
+	after := &App{key: mustSessionKey(t, runtime)}
 	if after.verifySession(cookie) {
 		t.Fatal("session still valid after username change")
 	}
+}
+
+func mustSessionKey(t *testing.T, runtime config.Runtime) []byte {
+	t.Helper()
+	key, err := sessionKey(runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
 }

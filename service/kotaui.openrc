@@ -4,6 +4,9 @@ runtime_env=/var/lib/kotaui/runtime.env
 [ -r /etc/conf.d/kotaui ] && . /etc/conf.d/kotaui
 runtime_env=${KOTAUI_RUNTIME_ENV:-$runtime_env}
 [ -r "$runtime_env" ] && set -a && . "$runtime_env" && set +a
+# 密码/哈希不经环境传给面板：面板自己读 runtime.env 文件，
+# 避免未加引号的旧哈希行被 shell 展开成错值覆盖文件值。
+unset KOTAUI_ADMIN_PASSWORD KOTAUI_ADMIN_PASSWORD_HASH
 command="/opt/kotaui/kotaui"
 command_background="yes"
 pidfile="/run/kotaui.pid"
@@ -18,4 +21,5 @@ depend() {
 
 start_pre() {
   [ -r "$runtime_env" ] || { eerror "未找到 KotaUI 运行配置：$runtime_env"; return 1; }
+  [ -x "$command" ] || { eerror "未找到 KotaUI 面板程序：$command"; return 1; }
 }

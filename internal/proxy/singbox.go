@@ -28,7 +28,7 @@ func Write(state config.State, runtime config.Runtime) error {
 		case "reality":
 			users := []map[string]any{}
 			for _, client := range active {
-				if secret := client.Credentials[inbound.ID]; secret != "" {
+				if secret := client.Credentials[inbound.ID]; secret != "" && clientBoundTo(client, inbound.ID) {
 					users = append(users, map[string]any{"name": client.Username, "uuid": secret, "flow": "xtls-rprx-vision"})
 				}
 			}
@@ -36,7 +36,7 @@ func Write(state config.State, runtime config.Runtime) error {
 		case "hysteria2":
 			users := []map[string]any{}
 			for _, client := range active {
-				if secret := client.Credentials[inbound.ID]; secret != "" {
+				if secret := client.Credentials[inbound.ID]; secret != "" && clientBoundTo(client, inbound.ID) {
 					users = append(users, map[string]any{"name": client.Username, "password": secret})
 				}
 			}
@@ -54,7 +54,7 @@ func Write(state config.State, runtime config.Runtime) error {
 		case "tuic":
 			users := []map[string]any{}
 			for _, client := range active {
-				if uuid, password := client.Credentials[inbound.ID], client.TUICPasswords[inbound.ID]; uuid != "" && password != "" {
+				if uuid, password := client.Credentials[inbound.ID], client.TUICPasswords[inbound.ID]; uuid != "" && password != "" && clientBoundTo(client, inbound.ID) {
 					users = append(users, map[string]any{"name": client.Username, "uuid": uuid, "password": password})
 				}
 			}
@@ -67,7 +67,7 @@ func Write(state config.State, runtime config.Runtime) error {
 		case "shadowsocks2022":
 			users := []map[string]any{}
 			for _, client := range active {
-				if secret := client.Credentials[inbound.ID]; secret != "" {
+				if secret := client.Credentials[inbound.ID]; secret != "" && clientBoundTo(client, inbound.ID) {
 					users = append(users, map[string]any{"name": client.Username, "password": secret})
 				}
 			}
@@ -411,14 +411,35 @@ func Subscription(state config.State, runtime config.Runtime, username string) (
 	return strings.Join(links, "\n"), true
 }
 
+// clientBoundTo 报告客户端是否绑定了该入站：已解绑但凭据残留时
+// 不能再写进核心配置，否则解绑不生效。
+func clientBoundTo(client config.Client, inboundID string) bool {
+	for _, id := range client.InboundIDs {
+		if id == inboundID {
+			return true
+		}
+	}
+	return false
+}
+
+// URLHost 把主机写成 URL 形式：IPv6 字面量加方括号，域名/IPv4 原样。
+func URLHost(host string) string {
+	host = strings.TrimSpace(host)
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		return "[" + host + "]"
+	}
+	return host
+}
+
 func shareHost(inbound config.Inbound, runtime config.Runtime) string {
 	if !inbound.UseIPv6 {
-		return runtime.Domain
+		return URLHost(runtime.Domain)
 	}
 	if ip := publicIPv6(); ip != "" {
 		return "[" + ip + "]"
 	}
-	return runtime.Domain
+	return URLHost(runtime.Domain)
 }
 
 func publicIPv6() string {

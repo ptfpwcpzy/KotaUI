@@ -18,7 +18,7 @@ import (
 
 // 回程路由：打开主页时从服务器向看面板的人的 IP 做一次路由追踪，
 // 画在世界地图上。只测一次，不做后台定时探测；5 分钟内重复打开直接用缓存。
-// 保持轻量：最多 20 跳，每跳最多等 1 秒，整体 45 秒封顶；定位只调一次免费接口批量查。
+// 保持轻量：最多 20 跳，每跳最多等 1 秒，整体 25 秒封顶；定位只调一次免费接口批量查。
 
 type routeHop struct {
 	IP    string  `json:"ip"`
@@ -118,14 +118,17 @@ func traceRoute(target string) (map[string]any, error) {
 	} else {
 		return nil, errNoTraceroute
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	// 总预算 25 秒，留出写响应余量，与服务器 WriteTimeout 30 秒对齐。
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
+	execCtx, execCancel := context.WithTimeout(ctx, 18*time.Second)
+	defer execCancel()
 	var out []byte
 	var err error
 	if tool == "traceroute" {
-		out, err = exec.CommandContext(ctx, "traceroute", "-n", "-w", "1", "-q", "1", "-m", "20", target).Output()
+		out, err = exec.CommandContext(execCtx, "traceroute", "-n", "-w", "1", "-q", "1", "-m", "20", target).Output()
 	} else {
-		out, err = exec.CommandContext(ctx, "tracepath", "-n", target).Output()
+		out, err = exec.CommandContext(execCtx, "tracepath", "-n", target).Output()
 	}
 	if err != nil && len(out) == 0 {
 		return nil, errTraceFailed
@@ -153,8 +156,8 @@ func traceRoute(target string) (map[string]any, error) {
 		return nil, errTraceFailed
 	}
 	// 定位：服务器自身 + 每一跳（内网 IP 不用查，定位接口也查不到）。
-	serverLat, serverLon := geolocateSelf()
-	geo := geolocateBatch(hopIPs(hops))
+	serverLat, serverLon := geolocateSelf(ctx)
+	geo := geolocateBatch(ctx, hopIPs(hops))
 	result := []routeHop{{IP: "server", Name: "服务器", Lat: serverLat, Lon: serverLon, Ms: 0}}
 	for i, h := range hops {
 		g, ok := geo[h.ip]
@@ -291,11 +294,15 @@ func chineseName(g ipGeo) string {
 	return g.City
 }
 
-var geoClient = &http.Client{Timeout: 15 * time.Second}
+var geoClient = &http.Client{Timeout: 5 * time.Second}
 
 // 查服务器自己的公网位置：不传 IP 时 ip-api 返回调用方自己的位置。
-func geolocateSelf() (float64, float64) {
-	resp, err := geoClient.Get("http://ip-api.com/json/?fields=status,lat,lon")
+func geolocateSelf(ctx context.Context) (float64, float64) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://ip-api.com/json/?fields=status,lat,lon", nil)
+	if err != nil {
+		return 0, 0
+	}
+	resp, err := geoClient.Do(req)
 	if err != nil {
 		return 0, 0
 	}
@@ -308,7 +315,7 @@ func geolocateSelf() (float64, float64) {
 }
 
 // 批量查每一跳的位置（免费接口，一次最多 100 个）。
-func geolocateBatch(ips []string) map[string]ipGeo {
+func geolocateBatch(ctx context.Context, ips []string) map[string]ipGeo {
 	out := map[string]ipGeo{}
 	public := make([]string, 0, len(ips))
 	for _, ip := range ips {
@@ -324,7 +331,12 @@ func geolocateBatch(ips []string) map[string]ipGeo {
 		queries = append(queries, map[string]any{"query": ip, "fields": "status,lat,lon,city,regionName,country,query", "lang": "zh-CN"})
 	}
 	body, _ := json.Marshal(queries)
-	resp, err := geoClient.Post("http://ip-api.com/batch", "application/json", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://ip-api.com/batch", bytes.NewReader(body))
+	if err != nil {
+		return out
+	}
+	req.Header.Set("content-type", "application/json")
+	resp, err := geoClient.Do(req)
 	if err != nil {
 		return out
 	}

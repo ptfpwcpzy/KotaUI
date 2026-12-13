@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -15,10 +16,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ptfpwcpzy/KotaUI/internal/config"
 )
+
+// ensureCertMu 串行化自签证书的检查/生成：并发调用（配置生成与订阅
+// 同时触发）曾生成多张证书、指纹与落盘不一致。
+var ensureCertMu sync.Mutex
 
 // 自签证书全面板共用一张，存数据目录 certs/selfsigned.crt/.key，state 里只记
 // 各入站开关，私钥不进 state。hy2/TUIC 共用同一指纹；开关关掉再打开、
@@ -43,12 +49,14 @@ func selfSignedHost(domain string) string {
 // 共用证书缺失时先尝试把旧版每入站证书迁移一张过来保住指纹；
 // 仍缺失、损坏、过期或 SAN 与当前域名/IP 不一致时重新生成长期证书。
 func EnsureSelfSignedCert(dataDir, domain string) (string, string, string, error) {
+	ensureCertMu.Lock()
+	defer ensureCertMu.Unlock()
 	certPath, keyPath, err := selfSignedPaths(dataDir)
 	if err != nil {
 		return "", "", "", err
 	}
 	host := selfSignedHost(domain)
-	if cert, err := loadSelfSignedCert(certPath, keyPath); err == nil && certCoversHost(cert, host) && time.Now().Before(cert.NotAfter) {
+	if cert, err := loadSelfSignedCert(certPath, keyPath); err == nil && certCoversHost(cert, host) && certCurrentlyValid(cert) {
 		return certPath, keyPath, certFingerprint(cert), nil
 	}
 	if cert, err := migrateLegacySelfSignedCert(dataDir, certPath, keyPath, host); err == nil {
@@ -101,19 +109,59 @@ func EnsureSelfSignedCert(dataDir, domain string) (string, string, string, error
 	return certPath, keyPath, hex.EncodeToString(sum[:]), nil
 }
 
+// certCurrentlyValid 报告证书在有效期内（NotBefore 已到、NotAfter 未过）。
+func certCurrentlyValid(cert *x509.Certificate) bool {
+	now := time.Now()
+	return !now.Before(cert.NotBefore) && now.Before(cert.NotAfter)
+}
+
+// loadSelfSignedCert 解析证书并验私钥：私钥必须能解析且与证书公钥
+// 配对，只查文件存在会把损坏/不配对的私钥留给核心，启动才爆。
 func loadSelfSignedCert(certPath, keyPath string) (*x509.Certificate, error) {
 	certPEM, err := os.ReadFile(certPath)
 	if err != nil {
-		return nil, err
-	}
-	if _, err := os.Stat(keyPath); err != nil {
 		return nil, err
 	}
 	block, _ := pem.Decode(certPEM)
 	if block == nil {
 		return nil, errors.New("自签证书文件损坏")
 	}
-	return x509.ParseCertificate(block.Bytes)
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	keyPEM, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, err
+	}
+	keyBlock, _ := pem.Decode(keyPEM)
+	if keyBlock == nil {
+		return nil, errors.New("自签私钥文件损坏")
+	}
+	signer, err := parsePrivateKey(keyBlock.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	public, ok := cert.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !public.Equal(signer.Public()) {
+		return nil, errors.New("自签证书与私钥不配对")
+	}
+	return cert, nil
+}
+
+func parsePrivateKey(der []byte) (crypto.Signer, error) {
+	if key, err := x509.ParseECPrivateKey(der); err == nil {
+		return key, nil
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(der)
+	if err != nil {
+		return nil, errors.New("自签私钥文件损坏")
+	}
+	signer, ok := parsed.(crypto.Signer)
+	if !ok {
+		return nil, errors.New("自签私钥类型不支持")
+	}
+	return signer, nil
 }
 
 func certCoversHost(cert *x509.Certificate, host string) bool {
@@ -139,12 +187,22 @@ func certFingerprint(cert *x509.Certificate) string {
 }
 
 func writeFileAtomic(path string, body []byte, perm os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, body, perm); err != nil {
+	// 随机临时名：并发写同一目标时固定 .tmp 会互相踩。
+	tmpFile, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, perm); err != nil {
-		_ = os.Remove(tmp)
+	tmp := tmpFile.Name()
+	defer os.Remove(tmp)
+	if _, err := tmpFile.Write(body); err != nil {
+		tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Chmod(perm); err != nil {
+		tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -166,7 +224,7 @@ func migrateLegacySelfSignedCert(dataDir, certPath, keyPath, host string) (*x509
 		legacyCert := filepath.Join(dataDir, "certs", "selfsigned", name)
 		legacyKey := strings.TrimSuffix(legacyCert, ".crt") + ".key"
 		cert, err := loadSelfSignedCert(legacyCert, legacyKey)
-		if err != nil || !certCoversHost(cert, host) || !time.Now().Before(cert.NotAfter) {
+		if err != nil || !certCoversHost(cert, host) || !certCurrentlyValid(cert) {
 			continue
 		}
 		certPEM, err := os.ReadFile(legacyCert)

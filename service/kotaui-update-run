@@ -9,9 +9,14 @@ CONTEXT_FILE="$DATA_DIR/update.context"
 
 mkdir -p "$DATA_DIR"
 UPDATE_RUN_ID=""
-if [ -r "$CONTEXT_FILE" ]; then . "$CONTEXT_FILE"; UPDATE_RUN_ID="${KOTAUI_UPDATE_RUN_ID:-}"; fi
+if [ -r "$CONTEXT_FILE" ]; then
+  # 只解析数字 runId，不 source 执行文件内容；读完即删，
+  # 避免自动更新复用上一次面板更新的旧 runId 写状态。
+  UPDATE_RUN_ID=$(sed -n 's/^[[:space:]]*KOTAUI_UPDATE_RUN_ID=\([0-9][0-9]*\)[[:space:]]*$/\1/p' "$CONTEXT_FILE" | tail -n 1)
+  rm -f "$CONTEXT_FILE"
+fi
 case "$UPDATE_RUN_ID" in ''|*[!0-9]*) UPDATE_RUN_ID="";; esac
-write_status(){ temporary="$STATUS_FILE.tmp.$$"; printf '{"runId":"%s","state":"%s","message":"%s","updatedAt":%s}\n' "$UPDATE_RUN_ID" "$1" "$2" "$(date +%s)" > "$temporary" && mv -f "$temporary" "$STATUS_FILE"; }
+write_status(){ temporary="$STATUS_FILE.tmp.$$"; install -m 600 /dev/null "$temporary" 2>/dev/null && printf '{"runId":"%s","state":"%s","message":"%s","updatedAt":%s}\n' "$UPDATE_RUN_ID" "$1" "$2" "$(date +%s)" > "$temporary" && mv -f "$temporary" "$STATUS_FILE"; }
 completed=0
 child_pid=''
 # 收到 INT/TERM/HUP 时把信号转发给 kota 子进程，等它完成回滚清理，
@@ -27,7 +32,7 @@ on_signal(){
   fi
   if [ "$completed" -ne 1 ]; then
     write_status failed '更新任务被中断，已恢复旧版本，请查看更新日志后重试。'
-    printf '[%s] 更新任务被信号 %s 中断\n' "$(date -Iseconds)" "$1" >> "$LOG_FILE"
+    printf '[%s] 更新任务被信号 %s 中断\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" >> "$LOG_FILE"
   fi
   exit "$2"
 }
@@ -36,7 +41,7 @@ trap 'on_signal TERM 143' TERM
 trap 'on_signal HUP 129' HUP
 trap 'if [ "$completed" -ne 1 ]; then write_status failed "更新任务异常结束，请查看更新日志后重试。"; fi' EXIT
 write_status running '正在准备独立更新任务…'
-printf '\n[%s] 开始独立更新任务\n' "$(date -Iseconds)" >> "$LOG_FILE"
+printf '\n[%s] 开始独立更新任务\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" >> "$LOG_FILE"
 
 write_status running '正在下载最新项目源码…'
 KOTAUI_PANEL_UPDATE=1 KOTAUI_UPDATE_RUN_ID="$UPDATE_RUN_ID" "$KOTA_BIN" update --yes >> "$LOG_FILE" 2>&1 &
@@ -44,15 +49,16 @@ child_pid=$!
 rc=0
 wait "$child_pid" || rc=$?
 child_pid=''
+# 先置完成标志再摘 trap：此后收到信号也不能让 EXIT trap 把
+# 已成功的更新状态覆盖成失败。
+completed=1
 trap - INT TERM HUP
 if [ "$rc" -eq 0 ]; then
 	write_status success '更新完成，面板与核心正在恢复。'
-	completed=1
-  printf '[%s] 更新任务完成\n' "$(date -Iseconds)" >> "$LOG_FILE"
+  printf '[%s] 更新任务完成\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" >> "$LOG_FILE"
   exit 0
 fi
 
 write_status failed '更新失败，请查看更新日志后重试。'
-completed=1
-printf '[%s] 更新任务失败\n' "$(date -Iseconds)" >> "$LOG_FILE"
+printf '[%s] 更新任务失败\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" >> "$LOG_FILE"
 exit 1

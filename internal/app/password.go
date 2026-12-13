@@ -52,11 +52,11 @@ func parseAdminPasswordHash(stored string) (iterations int, salt, key []byte, ok
 		return 0, nil, nil, false
 	}
 	salt, err = base64.StdEncoding.DecodeString(parts[2])
-	if err != nil || len(salt) == 0 {
+	if err != nil || len(salt) < 8 || len(salt) > 64 {
 		return 0, nil, nil, false
 	}
 	key, err = base64.StdEncoding.DecodeString(parts[3])
-	if err != nil || len(key) < 16 {
+	if err != nil || len(key) < 16 || len(key) > 64 {
 		return 0, nil, nil, false
 	}
 	return iterations, salt, key, true

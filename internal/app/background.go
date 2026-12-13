@@ -15,8 +15,14 @@ func (a *App) startBackgroundTasks() {
 	})
 }
 
-// nextRelayRuleSetMarker 推进规则集更新标记状态：空标记不推进；第一次见到标记
-// 只记基线不触发重启；标记变化才触发重启。
+// relayRuleSetMarkerAbsent 表示启动时标记文件还不存在：运行中标记
+// 首次出现说明规则集刚下载好、核心启动时没引用上，必须重启引用；
+// 与“启动时已有标记”（只记基线）区分开。
+const relayRuleSetMarkerAbsent = "\x00absent"
+
+// nextRelayRuleSetMarker 推进规则集更新标记状态：空标记不推进；
+// 启动已有标记第一次见到只记基线；启动时没有、运行中首次出现或
+// 标记变化都触发重启。
 func nextRelayRuleSetMarker(applied, marker string) (string, bool) {
 	if marker == "" {
 		return applied, false
@@ -24,32 +30,62 @@ func nextRelayRuleSetMarker(applied, marker string) (string, bool) {
 	if applied == "" {
 		return marker, false
 	}
+	if applied == relayRuleSetMarkerAbsent {
+		return marker, true
+	}
 	if marker == applied {
 		return applied, false
 	}
 	return marker, true
 }
 
+// initialRelayRuleSetMarker 读启动时的标记作基线；文件不存在返回
+// absent 哨兵，之后首次出现会触发重启。
+func (a *App) initialRelayRuleSetMarker() string {
+	body, err := os.ReadFile(filepath.Join(a.runtime.DataDir, "rule-sets", ".updated"))
+	if err != nil {
+		return relayRuleSetMarkerAbsent
+	}
+	if marker := strings.TrimSpace(string(body)); marker != "" {
+		return marker
+	}
+	return relayRuleSetMarkerAbsent
+}
+
 // backgroundSchedulerLoop 是面板唯一的常驻定时循环：15 秒一拍，每拍同步流量；
 // 每 4 拍（60 秒）盯一次中转规则集标记，每 8 拍（120 秒）测一次速；两者的拍次
 // 错开，互不撞到同一拍。测速单独起 goroutine 跑（带重叠保护），不阻塞流量同步。
 func (a *App) backgroundSchedulerLoop() {
+	relayApplied := a.initialRelayRuleSetMarker()
 	a.syncTrafficStep()
 	a.dispatchPingChecks()
-	relayApplied := ""
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for tick := 1; ; tick++ {
 		<-ticker.C
 		a.syncTrafficStep()
 		a.syncSpeedLimits()
+		a.enforceMaxOnlineIPs()
 		if tick%4 == 2 {
 			relayApplied = a.relayRuleSetWatchStep(relayApplied)
+		}
+		if tick%4 == 0 {
+			// 站点账本后台定时聚合：没人打开仪表盘时记录文件
+			// 也不会无限增长（聚合内含截断）。
+			a.aggregateSiteRecordsStep()
 		}
 		if tick%8 == 4 {
 			a.dispatchPingChecks()
 		}
 	}
+}
+
+func (a *App) aggregateSiteRecordsStep() {
+	if a.updateIsRunning() {
+		return
+	}
+	state := a.store.Snapshot()
+	aggregateSiteRecords(a.runtime.DataDir, state.Settings.Relay.Username, state.Settings.Domain, false, state.Settings.SiteDetailEnabled)
 }
 
 func (a *App) syncTrafficStep() {
@@ -62,6 +98,9 @@ func (a *App) syncTrafficStep() {
 // （重启会重写配置，之前缺失的规则集文件这时也会被引用上）；第一次见到
 // 标记只记基线不重启（刚启动的核心本来就读到了最新的规则集文件）。
 func (a *App) relayRuleSetWatchStep(applied string) string {
+	if a.updateIsRunning() {
+		return applied
+	}
 	state := a.store.Snapshot()
 	relay := state.Settings.Relay
 	relayUsesRuleSets := relay.Enabled && relay.Role == "transit" && relay.Mode == "categories"

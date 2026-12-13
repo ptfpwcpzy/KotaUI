@@ -8,9 +8,14 @@ case "$timeout" in ''|*[!0-9]*) timeout=30;; esac
 [ "$timeout" -gt 0 ] || timeout=30
 [ -r "$runtime_env" ] || { printf '%s\n' "未找到 KotaUI 运行配置：$runtime_env" >&2; exit 1; }
 
-set -a
-. "$runtime_env"
-set +a
+# source 时关 set -u（旧版未加引号哈希行含 $600000 会让 source
+# 直接报错，核心永远等不到配置）；内部变量先存后恢复。
+_ws_runtime_env=$runtime_env; _ws_timeout=$timeout
+set -a; set +u; . "$runtime_env"; set -u; set +a
+runtime_env=$_ws_runtime_env; timeout=$_ws_timeout
+unset _ws_runtime_env _ws_timeout
+# 管理员密码/哈希不传给核心进程。
+unset KOTAUI_ADMIN_PASSWORD KOTAUI_ADMIN_PASSWORD_HASH
 
 core=${KOTAUI_SINGBOX_BIN:-/usr/local/bin/sing-box}
 config=${KOTAUI_SINGBOX_CONFIG:-/var/lib/kotaui/sing-box/config.json}

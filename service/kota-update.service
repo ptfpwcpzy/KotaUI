@@ -5,9 +5,11 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+# 不灌 runtime.env：更新脚本自己读配置，密码哈希不进更新进程环境。
 Environment=HOME=/root
-EnvironmentFile=/var/lib/kotaui/runtime.env
 ExecStart=/usr/local/lib/kotaui/kotaui-update-run
-TimeoutStartSec=30min
+# 源码回落编译在小机器上可能超过半小时，超时杀掉会让更新永远
+# 成功不了（回滚后下次重试还是超时）。
+TimeoutStartSec=2h
 Nice=10
 IOSchedulingClass=best-effort
