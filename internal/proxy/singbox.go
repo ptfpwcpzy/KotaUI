@@ -146,7 +146,7 @@ func Write(state config.State, runtime config.Runtime) error {
 	if ipv6Active {
 		ipv6CategoryRules = categoryRulesFor(ipv6.Categories, "direct-ipv6")
 	}
-	// 规则集文件与中转共用：kota-autoupdate 每天无条件拉取全部
+	// 规则集文件与中转共用：kota-autoupdate 每 7 天拉取全部
 	// sing-geosite .srs 到 rule-sets/，没开中转也一样；文件缺失时
 	// 跳过引用，内置域名规则兜底，核心不会因缺文件起不来。
 	ruleSets, ruleSetRules, ipv6RuleSetRules := categoryRuleSets(relay, ipv6, ipv6Active, runtime)
@@ -256,8 +256,8 @@ func categoryRulesFor(categories []string, outbound string) []map[string]any {
 
 // categoryRuleSets 返回分类对应的本地第三方规则集与引用规则（中转、IPv6 各一份，
 // 规则集定义去重共用）：只有磁盘上已存在的文件才引用，缺失自动跳过（内置域名
-// 规则兜底），核心启动绝不因为规则集缺失而失败。文件由 kota-autoupdate 每天
-// 无条件从 sing-geosite 拉取到数据目录的 rule-sets/ 下。
+// 规则兜底），核心启动绝不因为规则集缺失而失败。文件由 kota-autoupdate 每 7 天
+// 从 sing-geosite 拉取到数据目录的 rule-sets/ 下（首次/缺失时立即拉）。
 func categoryRuleSets(relay config.RelaySettings, ipv6 config.IPv6Settings, ipv6Active bool, runtime config.Runtime) ([]map[string]any, []map[string]any, []map[string]any) {
 	if runtime.DataDir == "" {
 		return nil, nil, nil

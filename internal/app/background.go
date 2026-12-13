@@ -57,13 +57,17 @@ func (a *App) syncTrafficStep() {
 	a.recordDailyUsage(totalClientUsage(a.store.Snapshot()), time.Now())
 }
 
-// relayRuleSetWatchStep 是单拍的中转规则集盯梢：只在中转分类模式下盯
-// kota-autoupdate 写的更新标记，标记变化时重启核心；第一次见到标记只记基线不重启
-// （刚启动的核心本来就读到了最新的规则集文件）。
+// relayRuleSetWatchStep 是单拍的规则集盯梢：中转分类或指定网站走 IPv6
+// 用到分类规则集时，盯 kota-autoupdate 写的更新标记，标记变化时重启核心
+// （重启会重写配置，之前缺失的规则集文件这时也会被引用上）；第一次见到
+// 标记只记基线不重启（刚启动的核心本来就读到了最新的规则集文件）。
 func (a *App) relayRuleSetWatchStep(applied string) string {
 	state := a.store.Snapshot()
 	relay := state.Settings.Relay
-	if !relay.Enabled || relay.Role != "transit" || relay.Mode != "categories" {
+	relayUsesRuleSets := relay.Enabled && relay.Role == "transit" && relay.Mode == "categories"
+	ipv6UsesRuleSets := state.Settings.IPv6.Enabled && len(state.Settings.IPv6.Categories) > 0 &&
+		!(relay.Enabled && relay.Role == "transit" && relay.Mode == "all")
+	if !relayUsesRuleSets && !ipv6UsesRuleSets {
 		return applied
 	}
 	body, err := os.ReadFile(filepath.Join(a.runtime.DataDir, "rule-sets", ".updated"))
@@ -71,7 +75,12 @@ func (a *App) relayRuleSetWatchStep(applied string) string {
 		return applied
 	}
 	marker := strings.TrimSpace(string(body))
-	return applyRelayRuleSetMarker(applied, marker, a.restartManagedSingBox)
+	return applyRelayRuleSetMarker(applied, marker, func() error {
+		if err := writeAndValidateConfig(a.store.Snapshot(), a.runtime); err != nil {
+			return err
+		}
+		return a.restartManagedSingBox()
+	})
 }
 
 // applyRelayRuleSetMarker 在标记变化时重启核心；重启失败返回旧的
