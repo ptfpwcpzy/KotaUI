@@ -456,7 +456,7 @@ update(){
   if [ "${1:-}" != "--yes" ]; then
     printf '将下载并替换 KotaUI 程序，现有配置与证书不会变动。继续请输入 y [y/N]： '
     IFS= read -r answer || true
-    case "$answer" in y|Y) ;; *) return 0;; esac
+    case "$answer" in y|Y) ;; *) printf '已取消更新。\n'; return 0;; esac
   fi
   upd_locked=0
   if command -v flock >/dev/null 2>&1 && { exec 9>"$DATA_DIR/update.lock"; } 2>/dev/null; then
@@ -958,7 +958,6 @@ do_update(){
   update_done
   update_status success '更新完成，面板与核心已恢复。'
   printf 'KotaUI 已更新，配置、用户数据和证书保持不变。\n'
-  pause
 }
 remove_kotaui_certificate(){
   # 域名拼进 rm -rf 路径前先校验字符集，含 / 或 .. 的一律不删。
@@ -1022,7 +1021,7 @@ menu(){
     printf '\n  请选择 [0-7]： '; choice=''; IFS= read -r choice || [ -n "$choice" ] || exit 0
     case "$choice" in
       1) panel_login_info;; 2) service_menu;; 3) logs;;
-      4) renew;; 5) update || pause;; 6) uninstall; exit 0;;
+      4) renew;; 5) update || true; pause;; 6) uninstall; exit 0;;
       7) change_admin_login;;
       0) exit 0;; *) printf '  无效选择。\n'; sleep 1;;
     esac
