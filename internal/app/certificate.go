@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -56,6 +58,30 @@ func (a *App) renewCertificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = logFile.WriteString("\n[" + time.Now().Format(time.RFC3339) + "] 面板请求续签检查\n")
+	_ = logFile.Close()
+	if systemdAvailable() {
+		// 面板服务有 ProtectSystem=full 沙箱，直接跑 certbot 写不了
+		// /etc/letsencrypt。改触发沙箱外的 kota-cert-renew.service
+		// （与每日定时续签同一 unit），最终状态和日志由续签脚本自己
+		// 写文件，deploy hook 重启面板也不会丢结果、不误报失败。
+		_ = exec.Command("systemctl", "reset-failed", "kota-cert-renew.service").Run()
+		if output, err := exec.Command("systemctl", "start", "--no-block", "kota-cert-renew.service").CombinedOutput(); err != nil {
+			finish("failed", "无法启动证书续签检查。")
+			serverError(w, errors.New("无法启动证书续签检查："+strings.TrimSpace(string(output))))
+			return
+		}
+		a.certificateRenewMu.Lock()
+		a.certificateRenewing = false
+		a.certificateRenewMu.Unlock()
+		writeJSON(w, http.StatusAccepted, map[string]string{"message": "已开始检查证书续签条件，完成后会显示结果"})
+		return
+	}
+	logFile, err = os.OpenFile(filepath.Join(a.runtime.DataDir, "cert-renew.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		finish("failed", "无法写入证书续签日志。")
+		serverError(w, err)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	cmd := exec.CommandContext(ctx, "/usr/local/bin/kota-cert-renew")
 	cmd.Stdout = logFile

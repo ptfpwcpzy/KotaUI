@@ -27,6 +27,22 @@ if [ "${1:-}" = "--reload-after-renewal" ]; then
   if reload_services; then exit 0; else exit 1; fi
 fi
 
+# 日志和最终状态由脚本自己写：面板手动续签是触发 systemd unit 在沙箱外跑，
+# deploy hook 还会重启面板，面板进程写不了结果。定时、菜单、面板三条路共用。
+DATA_DIR=${KOTAUI_DATA_DIR:-/var/lib/kotaui}
+LOG_FILE="$DATA_DIR/cert-renew.log"
+STATUS_FILE="$DATA_DIR/certificate-renew.status"
+write_status() {
+  tmp="$STATUS_FILE.tmp.$$"
+  if printf '{"state":"%s","message":"%s","updatedAt":%s}\n' "$1" "$2" "$(date +%s)" > "$tmp" 2>/dev/null; then
+    chmod 600 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$STATUS_FILE" 2>/dev/null || rm -f "$tmp"
+  else
+    rm -f "$tmp"
+  fi
+}
+
+renew() {
 # deploy hook 必须用绝对路径：certbot 可能在任意工作目录、任意 PATH 下执行它，
 # $0 是相对路径或裸命令名时 hook 会找不到脚本，续签后服务不重启。
 case "$0" in
@@ -42,6 +58,23 @@ case "$self" in
 esac
 
 # Certbot 仅在实际签发或续签成功后调用 deploy hook，避免每次例行检查都重启服务。
-if ! "$CERTBOT_BIN" renew --quiet --deploy-hook "$self_q --reload-after-renewal"; then
-  exit 1
+"$CERTBOT_BIN" renew --quiet --deploy-hook "$self_q --reload-after-renewal"
+}
+
+mkdir -p "$DATA_DIR" 2>/dev/null || true
+rc=0
+if ( >> "$LOG_FILE" ) 2>/dev/null; then
+  chmod 600 "$LOG_FILE" 2>/dev/null || true
+  printf '\n[%s] 续签检查开始\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$LOG_FILE" || true
+  renew >> "$LOG_FILE" 2>&1 || rc=$?
+else
+  renew || rc=$?
 fi
+if [ "$rc" -eq 0 ]; then
+  write_status success '证书续签检查完成；若证书已更新，面板与核心已自动重载。'
+  printf '续签检查完成。\n'
+else
+  write_status failed '证书续签检查失败，请查看续签日志。'
+  printf '续签检查失败，请查看面板证书日志。\n' >&2
+fi
+exit "$rc"

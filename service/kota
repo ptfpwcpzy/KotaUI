@@ -432,11 +432,7 @@ logs(){
 }
 
 renew(){
-  if "$BIN_DIR/kota-cert-renew"; then
-    printf '续签检查完成。\n'
-  else
-    printf '续签失败，请查看输出。\n' >&2
-  fi
+  "$BIN_DIR/kota-cert-renew" || true
   pause
 }
 
