@@ -61,7 +61,8 @@ func (a *App) renewCertificate(w http.ResponseWriter, r *http.Request) {
 	_ = logFile.Close()
 	if systemdAvailable() {
 		// 面板服务有 ProtectSystem=full 沙箱，直接跑 certbot 写不了
-		// /etc/letsencrypt。改触发沙箱外的 kota-cert-renew.service
+		// 证书目录（/etc/letsencrypt 只读，Errno 30）。
+		// 改触发沙箱外的 kota-cert-renew.service
 		// （与每日定时续签同一 unit），最终状态和日志由续签脚本自己
 		// 写文件，deploy hook 重启面板也不会丢结果、不误报失败。
 		_ = exec.Command("systemctl", "reset-failed", "kota-cert-renew.service").Run()
