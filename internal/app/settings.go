@@ -62,6 +62,14 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		}
 		incoming.Relay = &relay
 	}
+	if incoming.IPv6 != nil {
+		ipv6, err := normalizeIPv6(*incoming.IPv6)
+		if err != nil {
+			badRequest(w, err)
+			return
+		}
+		incoming.IPv6 = &ipv6
+	}
 	current := a.store.Snapshot().Settings
 	dashboardChanged := dashboardSettingsChanged(current, incoming)
 	outboundChanged := incoming.OutboundStrategy != "" && incoming.OutboundStrategy != current.OutboundStrategy
@@ -69,8 +77,9 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	blockedDomainsChanged := incoming.BlockedDomains != nil && !reflect.DeepEqual(incoming.BlockedDomains, current.BlockedDomains)
 	blockBitTorrentChanged := incoming.BlockBitTorrent != nil && *incoming.BlockBitTorrent != current.BlockBitTorrent
 	relayChanged := incoming.Relay != nil && !reflect.DeepEqual(*incoming.Relay, current.Relay)
+	ipv6Changed := incoming.IPv6 != nil && !reflect.DeepEqual(*incoming.IPv6, normalizeIPv6Current(current.IPv6))
 	siteDetailChanged := incoming.SiteDetailEnabled != nil && *incoming.SiteDetailEnabled != current.SiteDetailEnabled
-	requiresCoreApply := outboundChanged || blockedDomainsChanged || blockBitTorrentChanged || relayChanged
+	requiresCoreApply := outboundChanged || blockedDomainsChanged || blockBitTorrentChanged || relayChanged || ipv6Changed
 	if !requiresCoreApply {
 		if !candidatesChanged && !dashboardChanged && !siteDetailChanged {
 			writeJSON(w, http.StatusOK, map[string]any{"settings": current, "applied": true, "message": "设置没有变化，当前配置已生效。"})
@@ -119,6 +128,9 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		if incoming.Relay != nil {
 			s.Settings.Relay = *incoming.Relay
 		}
+		if incoming.IPv6 != nil {
+			s.Settings.IPv6 = *incoming.IPv6
+		}
 		if incoming.SiteDetailEnabled != nil {
 			s.Settings.SiteDetailEnabled = *incoming.SiteDetailEnabled
 		}
@@ -153,6 +165,7 @@ type settingsUpdateRequest struct {
 	BandwidthMbps     *int                      `json:"bandwidthMbps"`
 	TrafficDirection  *string                   `json:"trafficDirection"`
 	Relay             *config.RelaySettings     `json:"relay"`
+	IPv6              *config.IPv6Settings      `json:"ipv6"`
 }
 
 func dashboardQuota(v int) int {
@@ -208,15 +221,19 @@ func dashboardSettingsChanged(current config.Settings, incoming settingsUpdateRe
 }
 
 func normalizeBlockedDomains(values []string) ([]string, error) {
+	return normalizeDomainList(values, "黑名单域名")
+}
+
+func normalizeDomainList(values []string, label string) ([]string, error) {
 	if len(values) > 256 {
-		return nil, errors.New("黑名单域名最多 256 个")
+		return nil, fmt.Errorf("%s最多 256 个", label)
 	}
 	seen := make(map[string]bool, len(values))
 	domains := make([]string, 0, len(values))
 	for _, value := range values {
 		host, err := normalizeSNIHost(value)
 		if err != nil {
-			return nil, fmt.Errorf("黑名单域名无效：%w", err)
+			return nil, fmt.Errorf("%s无效：%w", label, err)
 		}
 		if seen[host] {
 			continue
@@ -256,6 +273,40 @@ func normalizeOutboundStrategy(value string) (string, error) {
 	default:
 		return "", errors.New("出站网络策略无效")
 	}
+}
+
+// normalizeIPv6 校验“指定网站走 IPv6”：分类必须是已知 id，自定义域名
+// 与黑名单同款校验；关闭时也校验并保留勾选，重新打开不用重填。
+func normalizeIPv6(incoming config.IPv6Settings) (config.IPv6Settings, error) {
+	categories := make([]string, 0, len(incoming.Categories))
+	seen := make(map[string]bool, len(incoming.Categories))
+	for _, id := range incoming.Categories {
+		if !proxy.RelayCategoryKnown(id) {
+			return config.IPv6Settings{}, fmt.Errorf("IPv6 分类无效：%s", id)
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		categories = append(categories, id)
+	}
+	domains, err := normalizeDomainList(incoming.Domains, "IPv6 域名")
+	if err != nil {
+		return config.IPv6Settings{}, err
+	}
+	return config.IPv6Settings{Enabled: incoming.Enabled, Categories: categories, Domains: domains}, nil
+}
+
+// normalizeIPv6Current 把已存配置的 nil 切片归一成空切片，供变更比对，
+// 免得旧 state（无 ipv6 字段）每次保存都被误判为变更。
+func normalizeIPv6Current(current config.IPv6Settings) config.IPv6Settings {
+	if current.Categories == nil {
+		current.Categories = []string{}
+	}
+	if current.Domains == nil {
+		current.Domains = []string{}
+	}
+	return current
 }
 
 // normalizeRelay 校验中转配置：关闭时保留已存配置（只关开关，不清字段，

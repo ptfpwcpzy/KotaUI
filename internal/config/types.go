@@ -83,6 +83,16 @@ type Settings struct {
 	BandwidthMbps     int                `json:"bandwidthMbps,omitempty"`
 	TrafficDirection  string             `json:"trafficDirection,omitempty"`
 	Relay             RelaySettings      `json:"relay"`
+	IPv6              IPv6Settings       `json:"ipv6"`
+}
+
+// IPv6Settings 是“指定网站走 IPv6”的配置：勾选的分类和自定义域名
+// 走 prefer_ipv6 的专用出站，其余流量仍按全局出站策略。旧 state 无
+// 此字段时零值即关闭，升级兼容。
+type IPv6Settings struct {
+	Enabled    bool     `json:"enabled"`
+	Categories []string `json:"categories"`
+	Domains    []string `json:"domains"`
 }
 
 // RelaySettings 是中转功能的配置：中转机用它连向落地机，落地机用它接中转机。

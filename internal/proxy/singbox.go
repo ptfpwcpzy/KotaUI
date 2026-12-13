@@ -87,7 +87,15 @@ func Write(state config.State, runtime config.Runtime) error {
 	if strategy := state.Settings.OutboundStrategy; strategy != "" && strategy != "auto" {
 		directOutbound["domain_strategy"] = strategy
 	}
+	// 指定网站走 IPv6：专用出站固定 prefer_ipv6，与全局策略无关；
+	// 中转全部流量时不生效（与中转优先一致），不生成出站和规则。
+	ipv6 := state.Settings.IPv6
+	ipv6Active := ipv6.Enabled && (len(ipv6.Categories) > 0 || len(ipv6.Domains) > 0) &&
+		!(relay.Enabled && relay.Role == "transit" && relay.Mode == "all")
 	outbounds := []map[string]any{directOutbound}
+	if ipv6Active {
+		outbounds = append(outbounds, map[string]any{"type": "direct", "tag": "direct-ipv6", "domain_strategy": "prefer_ipv6"})
+	}
 	if relay.Enabled && relay.Role == "transit" {
 		relayOutbound := map[string]any{"type": "socks", "tag": "relay", "server": relay.Host, "server_port": relay.Port, "version": "5"}
 		if relay.Username != "" {
@@ -99,7 +107,7 @@ func Write(state config.State, runtime config.Runtime) error {
 		if relay.Mode == "all" {
 			outbounds = []map[string]any{relayOutbound, directOutbound}
 		} else {
-			outbounds = []map[string]any{directOutbound, relayOutbound}
+			outbounds = append(outbounds, relayOutbound)
 		}
 	}
 	dataDir := runtime.DataDir
@@ -134,7 +142,14 @@ func Write(state config.State, runtime config.Runtime) error {
 		"experimental": experimental,
 	}
 	categoryRules := relayCategoryRules(relay)
-	ruleSets, ruleSetRules := relayRuleSets(relay, runtime)
+	ipv6CategoryRules := []map[string]any{}
+	if ipv6Active {
+		ipv6CategoryRules = categoryRulesFor(ipv6.Categories, "direct-ipv6")
+	}
+	// 规则集文件与中转共用：kota-autoupdate 每天无条件拉取全部
+	// sing-geosite .srs 到 rule-sets/，没开中转也一样；文件缺失时
+	// 跳过引用，内置域名规则兜底，核心不会因缺文件起不来。
+	ruleSets, ruleSetRules, ipv6RuleSetRules := categoryRuleSets(relay, ipv6, ipv6Active, runtime)
 	route := map[string]any{}
 	if relay.Enabled && relay.Role == "transit" {
 		if relay.Mode == "all" {
@@ -142,8 +157,10 @@ func Write(state config.State, runtime config.Runtime) error {
 		} else {
 			route["final"] = "direct"
 		}
+	} else if ipv6Active {
+		route["final"] = "direct"
 	}
-	if len(state.Settings.BlockedDomains) > 0 || state.Settings.BlockBitTorrent || len(categoryRules) > 0 || len(ruleSetRules) > 0 {
+	if len(state.Settings.BlockedDomains) > 0 || state.Settings.BlockBitTorrent || len(categoryRules) > 0 || len(ruleSetRules) > 0 || len(ipv6CategoryRules) > 0 || len(ipv6RuleSetRules) > 0 || (ipv6Active && len(ipv6.Domains) > 0) {
 		rules := []map[string]any{{"action": "sniff", "timeout": "300ms"}}
 		if len(state.Settings.BlockedDomains) > 0 {
 			rules = append(rules, map[string]any{"domain_suffix": state.Settings.BlockedDomains, "action": "reject"})
@@ -151,8 +168,15 @@ func Write(state config.State, runtime config.Runtime) error {
 		if state.Settings.BlockBitTorrent {
 			rules = append(rules, map[string]any{"protocol": []string{"bittorrent"}, "action": "reject"})
 		}
+		// 优先级：拒绝规则最先，中转分类其次（同服务勾了中转就走
+		// 中转），IPv6 指定最后，其余走 final。
 		rules = append(rules, categoryRules...)
 		rules = append(rules, ruleSetRules...)
+		if ipv6Active && len(ipv6.Domains) > 0 {
+			rules = append(rules, map[string]any{"domain_suffix": ipv6.Domains, "outbound": "direct-ipv6"})
+		}
+		rules = append(rules, ipv6CategoryRules...)
+		rules = append(rules, ipv6RuleSetRules...)
 		route["rules"] = rules
 	}
 	if len(ruleSets) > 0 {
@@ -214,51 +238,67 @@ func relayCategoryRules(relay config.RelaySettings) []map[string]any {
 	if !relay.Enabled || relay.Role != "transit" || relay.Mode != "categories" {
 		return nil
 	}
+	return categoryRulesFor(relay.Categories, "relay")
+}
+
+// categoryRulesFor 把分类的内置域名后缀指到指定出站，中转与 IPv6 共用同一张分类表。
+func categoryRulesFor(categories []string, outbound string) []map[string]any {
 	rules := []map[string]any{}
-	for _, id := range relay.Categories {
+	for _, id := range categories {
 		for _, category := range relayCategories {
 			if category.id == id {
-				rules = append(rules, map[string]any{"domain_suffix": category.domains, "outbound": "relay"})
+				rules = append(rules, map[string]any{"domain_suffix": category.domains, "outbound": outbound})
 			}
 		}
 	}
 	return rules
 }
 
-// relayRuleSets 返回中转分类对应的本地第三方规则集：只有磁盘上已存在的文件才引用，
-// 缺失的文件自动跳过（内置域名规则仍会兜底），核心启动绝不因为规则集缺失而失败。
-// 文件由 kota-autoupdate 每天从 sing-geosite 拉取到数据目录的 rule-sets/ 下。
-func relayRuleSets(relay config.RelaySettings, runtime config.Runtime) ([]map[string]any, []map[string]any) {
-	if !relay.Enabled || relay.Role != "transit" || relay.Mode != "categories" || runtime.DataDir == "" {
-		return nil, nil
+// categoryRuleSets 返回分类对应的本地第三方规则集与引用规则（中转、IPv6 各一份，
+// 规则集定义去重共用）：只有磁盘上已存在的文件才引用，缺失自动跳过（内置域名
+// 规则兜底），核心启动绝不因为规则集缺失而失败。文件由 kota-autoupdate 每天
+// 无条件从 sing-geosite 拉取到数据目录的 rule-sets/ 下。
+func categoryRuleSets(relay config.RelaySettings, ipv6 config.IPv6Settings, ipv6Active bool, runtime config.Runtime) ([]map[string]any, []map[string]any, []map[string]any) {
+	if runtime.DataDir == "" {
+		return nil, nil, nil
 	}
 	seen := map[string]bool{}
 	ruleSets := []map[string]any{}
-	rules := []map[string]any{}
-	for _, id := range relay.Categories {
-		for _, category := range relayCategories {
-			if category.id != id {
-				continue
-			}
-			tags := []string{}
-			for _, set := range category.sets {
-				path := filepath.Join(runtime.DataDir, "rule-sets", "geosite-"+set+".srs")
-				if _, err := os.Stat(path); err != nil {
+	collect := func(categories []string, outbound string) []map[string]any {
+		rules := []map[string]any{}
+		for _, id := range categories {
+			for _, category := range relayCategories {
+				if category.id != id {
 					continue
 				}
-				tag := "geosite-" + set
-				if !seen[tag] {
-					seen[tag] = true
-					ruleSets = append(ruleSets, map[string]any{"type": "local", "tag": tag, "format": "binary", "path": path})
+				tags := []string{}
+				for _, set := range category.sets {
+					path := filepath.Join(runtime.DataDir, "rule-sets", "geosite-"+set+".srs")
+					if _, err := os.Stat(path); err != nil {
+						continue
+					}
+					tag := "geosite-" + set
+					if !seen[tag] {
+						seen[tag] = true
+						ruleSets = append(ruleSets, map[string]any{"type": "local", "tag": tag, "format": "binary", "path": path})
+					}
+					tags = append(tags, tag)
 				}
-				tags = append(tags, tag)
-			}
-			if len(tags) > 0 {
-				rules = append(rules, map[string]any{"rule_set": tags, "outbound": "relay"})
+				if len(tags) > 0 {
+					rules = append(rules, map[string]any{"rule_set": tags, "outbound": outbound})
+				}
 			}
 		}
+		return rules
 	}
-	return ruleSets, rules
+	var relayRules, ipv6Rules []map[string]any
+	if relay.Enabled && relay.Role == "transit" && relay.Mode == "categories" {
+		relayRules = collect(relay.Categories, "relay")
+	}
+	if ipv6Active {
+		ipv6Rules = collect(ipv6.Categories, "direct-ipv6")
+	}
+	return ruleSets, relayRules, ipv6Rules
 }
 
 func activeClients(clients []config.Client) []config.Client {

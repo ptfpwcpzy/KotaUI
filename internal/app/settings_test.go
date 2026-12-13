@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,5 +123,41 @@ func TestDisabledRelayNotInCoreConfig(t *testing.T) {
 		if strings.Contains(string(body), "relay-in") || strings.Contains(string(body), `"tag": "relay"`) {
 			t.Fatalf("disabled relay leaked into core config (%s): %s", relay.Role, body)
 		}
+	}
+}
+
+func TestNormalizeIPv6(t *testing.T) {
+	got, err := normalizeIPv6(config.IPv6Settings{Enabled: true, Categories: []string{"youtube", "youtube", "netflix"}, Domains: []string{"Example.COM", "example.com", "sub.example.org"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Categories) != 2 || len(got.Domains) != 2 || got.Domains[0] != "example.com" {
+		t.Fatalf("normalized = %#v", got)
+	}
+	if _, err := normalizeIPv6(config.IPv6Settings{Enabled: true, Categories: []string{"bogus"}}); err == nil {
+		t.Fatal("unknown category must be rejected")
+	}
+	if _, err := normalizeIPv6(config.IPv6Settings{Enabled: true, Domains: []string{"not a domain!"}}); err == nil {
+		t.Fatal("invalid domain must be rejected")
+	}
+	// 关闭时保留勾选，重新打开不用重填。
+	off, err := normalizeIPv6(config.IPv6Settings{Enabled: false, Categories: []string{"youtube"}})
+	if err != nil || off.Enabled || len(off.Categories) != 1 {
+		t.Fatalf("disabled normalize = %#v, %v", off, err)
+	}
+}
+
+// 旧 state 没有 ipv6 字段时默认关闭，变更比对不误报。
+func TestIPv6OldStateDefaultsOff(t *testing.T) {
+	var state config.State
+	if err := json.Unmarshal([]byte(`{"settings":{"domain":"example.test","outboundStrategy":"auto"}}`), &state); err != nil {
+		t.Fatal(err)
+	}
+	if state.Settings.IPv6.Enabled || len(state.Settings.IPv6.Categories) != 0 {
+		t.Fatalf("old state IPv6 = %#v", state.Settings.IPv6)
+	}
+	current := normalizeIPv6Current(state.Settings.IPv6)
+	if current.Categories == nil || current.Domains == nil {
+		t.Fatalf("current must normalize nil slices: %#v", current)
 	}
 }

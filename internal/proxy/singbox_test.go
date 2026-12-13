@@ -455,3 +455,114 @@ func TestSubscriptionNoLinksUnavailable(t *testing.T) {
 		t.Fatalf("missing credential subscription = %q, %v; want unavailable", link, ok)
 	}
 }
+
+// 指定网站走 IPv6：全局仅 IPv4 也不影响勾选网站；拒绝规则最先、
+// 中转分类其次、IPv6 规则最后；规则集文件在时引用、与中转共用去重。
+func TestWriteIPv6CategoriesAndDomains(t *testing.T) {
+	directory := t.TempDir()
+	ruleSets := filepath.Join(directory, "rule-sets")
+	if err := os.MkdirAll(ruleSets, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ruleSets, "geosite-youtube.srs"), []byte("fake-srs"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	state := config.DefaultState("example.test")
+	state.Settings.OutboundStrategy = "ipv4_only"
+	state.Settings.BlockedDomains = []string{"blocked.example"}
+	state.Settings.Relay = config.RelaySettings{Enabled: true, Role: "transit", Host: "203.0.113.10", Port: 41234, Mode: "categories", Categories: []string{"youtube"}}
+	state.Settings.IPv6 = config.IPv6Settings{Enabled: true, Categories: []string{"youtube", "netflix"}, Domains: []string{"custom.example"}}
+	runtime := config.Runtime{DataDir: directory, SingBoxConfig: filepath.Join(directory, "config.json"), StatsPort: 19090}
+	if err := Write(state, runtime); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(runtime.SingBoxConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Outbounds []struct {
+			Tag            string `json:"tag"`
+			DomainStrategy string `json:"domain_strategy"`
+		} `json:"outbounds"`
+		Route struct {
+			Final    string           `json:"final"`
+			RuleSets []map[string]any `json:"rule_set"`
+			Rules    []map[string]any `json:"rules"`
+		} `json:"route"`
+	}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	strategies := map[string]string{}
+	for _, outbound := range decoded.Outbounds {
+		strategies[outbound.Tag] = outbound.DomainStrategy
+	}
+	if strategies["direct"] != "ipv4_only" || strategies["direct-ipv6"] != "prefer_ipv6" {
+		t.Fatalf("outbound strategies = %#v", strategies)
+	}
+	if decoded.Route.Final != "direct" {
+		t.Fatalf("final = %q, want direct", decoded.Route.Final)
+	}
+	if len(decoded.Route.RuleSets) != 1 || decoded.Route.RuleSets[0]["tag"] != "geosite-youtube" {
+		t.Fatalf("rule sets must be shared and deduped: %#v", decoded.Route.RuleSets)
+	}
+	// 顺序：sniff、拒绝、中转域名、中转规则集、IPv6 自定义、IPv6 分类、IPv6 规则集。
+	wantOutbounds := []string{"", "", "relay", "relay", "direct-ipv6", "direct-ipv6", "direct-ipv6", "direct-ipv6"}
+	if len(decoded.Route.Rules) != len(wantOutbounds) {
+		t.Fatalf("rules = %#v", decoded.Route.Rules)
+	}
+	for i, want := range wantOutbounds {
+		got, _ := decoded.Route.Rules[i]["outbound"].(string)
+		if got != want {
+			t.Fatalf("rule %d outbound = %q, want %q (all: %#v)", i, got, want, decoded.Route.Rules)
+		}
+	}
+	if decoded.Route.Rules[1]["action"] != "reject" {
+		t.Fatalf("reject rule must come first: %#v", decoded.Route.Rules[1])
+	}
+	custom, _ := decoded.Route.Rules[4]["domain_suffix"].([]any)
+	if len(custom) != 1 || custom[0] != "custom.example" {
+		t.Fatalf("custom IPv6 domains = %#v", decoded.Route.Rules[4])
+	}
+}
+
+// 全局自动时勾选网站仍走 IPv6；开关关闭或没勾选时不生成出站和规则；
+// 中转全部流量时 IPv6 指定不生效。
+func TestWriteIPv6DisabledAndRelayAll(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		strategy string
+		ipv6     config.IPv6Settings
+		relay    config.RelaySettings
+		wantIPv6 bool
+	}{
+		{name: "auto with selection", strategy: "auto", ipv6: config.IPv6Settings{Enabled: true, Categories: []string{"youtube"}}, wantIPv6: true},
+		{name: "disabled", strategy: "auto", ipv6: config.IPv6Settings{Enabled: false, Categories: []string{"youtube"}}},
+		{name: "enabled but empty", strategy: "auto", ipv6: config.IPv6Settings{Enabled: true}},
+		{name: "relay all wins", strategy: "auto", ipv6: config.IPv6Settings{Enabled: true, Categories: []string{"youtube"}},
+			relay: config.RelaySettings{Enabled: true, Role: "transit", Host: "203.0.113.10", Port: 41234, Mode: "all"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			directory := t.TempDir()
+			state := config.DefaultState("example.test")
+			state.Settings.OutboundStrategy = test.strategy
+			state.Settings.IPv6 = test.ipv6
+			state.Settings.Relay = test.relay
+			runtime := config.Runtime{DataDir: directory, SingBoxConfig: filepath.Join(directory, "config.json"), StatsPort: 19090}
+			if err := Write(state, runtime); err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(runtime.SingBoxConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(body), "direct-ipv6"); got != test.wantIPv6 {
+				t.Fatalf("direct-ipv6 present = %v, want %v: %s", got, test.wantIPv6, body)
+			}
+			if test.wantIPv6 && !strings.Contains(string(body), "youtube.com") {
+				t.Fatalf("missing built-in youtube domains: %s", body)
+			}
+		})
+	}
+}
