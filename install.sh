@@ -630,21 +630,33 @@ prepare_ip_certbot(){
   [ "$CERT_TYPE" = ip ] || return 0
   if "$CERTBOT_BIN" --help all 2>&1 | grep -q -- '--ip-address'; then return 0; fi
   sub_note "系统 Certbot 不支持 IP 证书，正在准备专用版本…"
-	install -d -m 755 "$PREFIX"
-	venv="$PREFIX/certbot-venv"
-	rm -rf "$venv"
+  # venv 放数据目录：PREFIX 是程序目录，更新替换/清理时不该动它；
+  # 数据目录更新不动，续签脚本自愈重建也用同一位置。
+  install -d -m 755 "$DATA_DIR"
+  venv="$DATA_DIR/certbot-venv"
+  rm -rf "$venv"
   task "创建 Certbot 运行环境" python3 -m venv "$venv" || fail '无法创建 Certbot 运行环境。'
   task "安装新版 Certbot" "$venv/bin/pip" install --quiet --upgrade 'certbot>=5.4' || fail '无法安装支持 IP 证书的 Certbot。'
   CERTBOT_BIN="$venv/bin/certbot"
   "$CERTBOT_BIN" --help all 2>&1 | grep -q -- '--ip-address' || fail '新版 Certbot 未提供 IP 证书功能。'
+  # runtime.env 在申请证书之前就写好了，里面记的还是系统 certbot；
+  # 不回写这一行，续签就会用旧 certbot 报不认 --ip-address。
+  if [ -f "$DATA_DIR/runtime.env" ]; then
+    certbot_bin_q=$(sq "$CERTBOT_BIN" | sed 's/[&|\\]/\\&/g')
+    if grep -q '^[[:space:]]*KOTAUI_CERTBOT_BIN=' "$DATA_DIR/runtime.env"; then
+      sed -i "s|^[[:space:]]*KOTAUI_CERTBOT_BIN=.*|KOTAUI_CERTBOT_BIN=$certbot_bin_q|" "$DATA_DIR/runtime.env"
+    else
+      printf 'KOTAUI_CERTBOT_BIN=%s\n' "$(sq "$CERTBOT_BIN")" >> "$DATA_DIR/runtime.env"
+    fi
+  fi
 }
 
 acquire_certificate(){
   cert_dir="/etc/letsencrypt/live/$CERT_SUBJECT"
+  prepare_ip_certbot
   if [ -r "$cert_dir/fullchain.pem" ] && [ -r "$cert_dir/privkey.pem" ] && openssl x509 -checkend 86400 -noout -in "$cert_dir/fullchain.pem" >/dev/null 2>&1; then
     sub_note "已有有效证书，本次不再向证书机构申请。"
   else
-    prepare_ip_certbot
     if [ "$CERT_TYPE" = domain ]; then
       task "申请域名证书" "$CERTBOT_BIN" certonly --standalone --non-interactive --agree-tos --keep-until-expiring -m "$CERT_EMAIL" -d "$CERT_SUBJECT" \
         || fail '证书申请失败，请检查域名解析与 TCP 80 端口。'

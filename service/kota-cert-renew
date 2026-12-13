@@ -9,6 +9,7 @@ set +a
 # 管理员密码不导出给 certbot 及其 deploy hook 子进程。
 unset KOTAUI_ADMIN_PASSWORD
 CERTBOT_BIN=${KOTAUI_CERTBOT_BIN:-certbot}
+DATA_DIR=${KOTAUI_DATA_DIR:-/var/lib/kotaui}
 
 reload_services() {
   if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
@@ -29,7 +30,6 @@ fi
 
 # 日志和最终状态由脚本自己写：面板手动续签是触发 systemd unit 在沙箱外跑，
 # deploy hook 还会重启面板，面板进程写不了结果。定时、菜单、面板三条路共用。
-DATA_DIR=${KOTAUI_DATA_DIR:-/var/lib/kotaui}
 LOG_FILE="$DATA_DIR/cert-renew.log"
 STATUS_FILE="$DATA_DIR/certificate-renew.status"
 write_status() {
@@ -40,6 +40,56 @@ write_status() {
   else
     rm -f "$tmp"
   fi
+}
+
+certbot_supports_ip() {
+  [ -x "$1" ] || command -v "$1" >/dev/null 2>&1 || return 1
+  "$1" --help all 2>&1 | grep -q -- '--ip-address'
+}
+
+# 把实际用的 certbot 路径回写 runtime.env，下次续签/卸载直接用对的。
+record_certbot_bin() {
+  [ -f "$RUNTIME_ENV" ] || return 0
+  rc_q=$(printf "'%s'" "$(printf '%s' "$CERTBOT_BIN" | sed "s/'/'\\\\''/g")" | sed 's/[&|\\]/\\&/g')
+  if grep -q '^[[:space:]]*KOTAUI_CERTBOT_BIN=' "$RUNTIME_ENV"; then
+    sed -i "s|^[[:space:]]*KOTAUI_CERTBOT_BIN=.*|KOTAUI_CERTBOT_BIN=$rc_q|" "$RUNTIME_ENV" || true
+  else
+    printf "KOTAUI_CERTBOT_BIN='%s'\n" "$(printf '%s' "$CERTBOT_BIN" | sed "s/'/'\\\\''/g")" >> "$RUNTIME_ENV" || true
+  fi
+}
+
+# IP 证书续签自愈：旧安装 runtime.env 里记的是系统旧 certbot（不支持
+# --ip-address），或 venv 被删/失效时，在数据目录重建 venv 装新版
+# certbot 并回写路径，主人不用手动处理。域名证书不走这里。
+ensure_ip_certbot() {
+  if certbot_supports_ip "$CERTBOT_BIN"; then return 0; fi
+  venv="$DATA_DIR/certbot-venv"
+  if certbot_supports_ip "$venv/bin/certbot"; then
+    CERTBOT_BIN="$venv/bin/certbot"
+    record_certbot_bin
+    return 0
+  fi
+  printf '当前 Certbot 不支持 IP 证书，正在数据目录重建专用 Certbot…\n'
+  case "$venv" in
+    */certbot-venv) rm -rf "$venv" ;;
+    *) printf 'Certbot 运行环境路径不安全：%s\n' "$venv" >&2; return 1 ;;
+  esac
+  mkdir -p "$DATA_DIR" || { printf '无法创建数据目录：%s\n' "$DATA_DIR" >&2; return 1; }
+  if ! python3 -m venv "$venv"; then
+    printf '无法创建 Certbot 运行环境，请确认 python3 与 venv 组件已安装。\n' >&2
+    return 1
+  fi
+  if ! "$venv/bin/pip" install --quiet --upgrade 'certbot>=5.4'; then
+    printf '无法安装支持 IP 证书的 Certbot，请检查网络后重试续签。\n' >&2
+    return 1
+  fi
+  CERTBOT_BIN="$venv/bin/certbot"
+  if ! certbot_supports_ip "$CERTBOT_BIN"; then
+    printf '新版 Certbot 未提供 IP 证书功能，续签取消。\n' >&2
+    return 1
+  fi
+  record_certbot_bin
+  printf '专用 Certbot 已就绪：%s\n' "$CERTBOT_BIN"
 }
 
 renew() {
@@ -62,6 +112,7 @@ esac
 # "domains or ipaddrs parameter need to be not empty"。改用与安装时等价的
 # certonly 定向重签，--keep-until-expiring 保证未到期不重签。
 if [ "${KOTAUI_CERT_TYPE:-}" = ip ] && [ -n "${KOTAUI_DOMAIN:-}" ]; then
+  ensure_ip_certbot || return 1
   "$CERTBOT_BIN" certonly --standalone --non-interactive --agree-tos \
     --keep-until-expiring --preferred-profile shortlived \
     --cert-name "$KOTAUI_DOMAIN" --ip-address "$KOTAUI_DOMAIN" \
