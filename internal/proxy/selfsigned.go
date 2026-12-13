@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -21,22 +20,15 @@ import (
 	"github.com/ptfpwcpzy/KotaUI/internal/config"
 )
 
-// 自签证书按入站单独存放在数据目录 certs/selfsigned/ 下，state 里只记开关，
-// 私钥不进 state。关掉再打开复用同一张，指纹不变；删除入站时清理。
-func selfSignedPaths(dataDir, inboundID string) (string, string, error) {
+// 自签证书全面板共用一张，存数据目录 certs/selfsigned.crt/.key，state 里只记
+// 各入站开关，私钥不进 state。hy2/TUIC 共用同一指纹；开关关掉再打开、
+// 删除入站都不动证书。
+func selfSignedPaths(dataDir string) (string, string, error) {
 	if dataDir == "" {
 		return "", "", errors.New("数据目录为空，无法存放自签证书")
 	}
-	for _, r := range inboundID {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
-			return "", "", fmt.Errorf("入站 ID 无效：%q", inboundID)
-		}
-	}
-	if inboundID == "" {
-		return "", "", errors.New("入站 ID 为空，无法存放自签证书")
-	}
-	dir := filepath.Join(dataDir, "certs", "selfsigned")
-	return filepath.Join(dir, inboundID+".crt"), filepath.Join(dir, inboundID+".key"), nil
+	dir := filepath.Join(dataDir, "certs")
+	return filepath.Join(dir, "selfsigned.crt"), filepath.Join(dir, "selfsigned.key"), nil
 }
 
 func selfSignedHost(domain string) string {
@@ -46,16 +38,20 @@ func selfSignedHost(domain string) string {
 	return strings.TrimSpace(domain)
 }
 
-// EnsureSelfSignedCert 返回入站自签证书/私钥路径与证书指纹（DER 的 SHA256 hex，
+// EnsureSelfSignedCert 返回共用自签证书/私钥路径与证书指纹（DER 的 SHA256 hex，
 // 与 openssl x509 -fingerprint -sha256 一致）。已有可用证书直接复用；
-// 缺失、损坏、过期或 SAN 与当前域名/IP 不一致时重新生成长期证书。
-func EnsureSelfSignedCert(dataDir, inboundID, domain string) (string, string, string, error) {
-	certPath, keyPath, err := selfSignedPaths(dataDir, inboundID)
+// 共用证书缺失时先尝试把旧版每入站证书迁移一张过来保住指纹；
+// 仍缺失、损坏、过期或 SAN 与当前域名/IP 不一致时重新生成长期证书。
+func EnsureSelfSignedCert(dataDir, domain string) (string, string, string, error) {
+	certPath, keyPath, err := selfSignedPaths(dataDir)
 	if err != nil {
 		return "", "", "", err
 	}
 	host := selfSignedHost(domain)
 	if cert, err := loadSelfSignedCert(certPath, keyPath); err == nil && certCoversHost(cert, host) && time.Now().Before(cert.NotAfter) {
+		return certPath, keyPath, certFingerprint(cert), nil
+	}
+	if cert, err := migrateLegacySelfSignedCert(dataDir, certPath, keyPath, host); err == nil {
 		return certPath, keyPath, certFingerprint(cert), nil
 	}
 	if err := os.MkdirAll(filepath.Dir(certPath), 0700); err != nil {
@@ -154,18 +150,49 @@ func writeFileAtomic(path string, body []byte, perm os.FileMode) error {
 	return os.Rename(tmp, path)
 }
 
-// RemoveSelfSignedCert 删除入站的自签证书文件，不存在不报错。
-func RemoveSelfSignedCert(dataDir, inboundID string) {
-	certPath, keyPath, err := selfSignedPaths(dataDir, inboundID)
+// migrateLegacySelfSignedCert 把旧版 certs/selfsigned/<入站ID>.crt 里第一张
+// 可用证书复制为共用证书，尽量保住已发链接的指纹。旧文件保留不引用，
+// 回滚旧版仍可用；找不到可用旧证书返回错误，调用方重新生成。
+func migrateLegacySelfSignedCert(dataDir, certPath, keyPath, host string) (*x509.Certificate, error) {
+	entries, err := os.ReadDir(filepath.Join(dataDir, "certs", "selfsigned"))
 	if err != nil {
-		return
+		return nil, err
 	}
-	_ = os.Remove(certPath)
-	_ = os.Remove(keyPath)
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".crt") {
+			continue
+		}
+		legacyCert := filepath.Join(dataDir, "certs", "selfsigned", name)
+		legacyKey := strings.TrimSuffix(legacyCert, ".crt") + ".key"
+		cert, err := loadSelfSignedCert(legacyCert, legacyKey)
+		if err != nil || !certCoversHost(cert, host) || !time.Now().Before(cert.NotAfter) {
+			continue
+		}
+		certPEM, err := os.ReadFile(legacyCert)
+		if err != nil {
+			continue
+		}
+		keyPEM, err := os.ReadFile(legacyKey)
+		if err != nil {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(certPath), 0700); err != nil {
+			return nil, err
+		}
+		if err := writeFileAtomic(keyPath, keyPEM, 0600); err != nil {
+			return nil, err
+		}
+		if err := writeFileAtomic(certPath, certPEM, 0600); err != nil {
+			return nil, err
+		}
+		return cert, nil
+	}
+	return nil, errors.New("没有可迁移的旧自签证书")
 }
 
 // inboundTLS 返回入站 TLS 的证书/私钥路径与指纹。开关关时走面板证书、指纹为空；
-// 开时用该入站自签证书（缺失自动生成），不依赖面板证书状态。
+// 开时用全面板共用自签证书（缺失自动生成），不依赖面板证书状态。
 func inboundTLS(inbound config.Inbound, runtime config.Runtime) (string, string, string, error) {
 	if !inbound.SelfSignedCert {
 		return runtime.TLSCert, runtime.TLSKey, "", nil
@@ -174,7 +201,7 @@ func inboundTLS(inbound config.Inbound, runtime config.Runtime) (string, string,
 	if dataDir == "" && runtime.SingBoxConfig != "" {
 		dataDir = filepath.Dir(runtime.SingBoxConfig)
 	}
-	return EnsureSelfSignedCert(dataDir, inbound.ID, runtime.Domain)
+	return EnsureSelfSignedCert(dataDir, runtime.Domain)
 }
 
 // tlsServerName 自签时与证书 SAN 一致；面板证书保持原有域名。

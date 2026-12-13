@@ -17,7 +17,7 @@ import (
 
 func TestEnsureSelfSignedCertGeneratesAndReuses(t *testing.T) {
 	dir := t.TempDir()
-	certPath, keyPath, fingerprint, err := EnsureSelfSignedCert(dir, "in1", "203.0.113.10")
+	certPath, keyPath, fingerprint, err := EnsureSelfSignedCert(dir, "203.0.113.10")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,13 +43,12 @@ func TestEnsureSelfSignedCertGeneratesAndReuses(t *testing.T) {
 			t.Fatalf("%s perm = %v err = %v", path, info.Mode().Perm(), err)
 		}
 	}
-	_, _, again, err := EnsureSelfSignedCert(dir, "in1", "203.0.113.10")
+	_, _, again, err := EnsureSelfSignedCert(dir, "203.0.113.10")
 	if err != nil || again != fingerprint {
 		t.Fatalf("reuse fingerprint = %q err = %v", again, err)
 	}
-	RemoveSelfSignedCert(dir, "in1")
-	if _, err := os.Stat(certPath); !os.IsNotExist(err) {
-		t.Fatalf("cert not removed: %v", err)
+	if filepath.Base(certPath) != "selfsigned.crt" || filepath.Base(keyPath) != "selfsigned.key" {
+		t.Fatalf("shared paths = %q %q", certPath, keyPath)
 	}
 }
 
@@ -91,7 +90,7 @@ func TestSelfSignedInboundConfigAndLinks(t *testing.T) {
 	}
 	for _, tag := range []string{"hy2", "tuic"} {
 		tls := decoded.Inbounds[byTag[tag]].TLS
-		if !strings.HasSuffix(tls.CertificatePath, filepath.Join("certs", "selfsigned", tag+".crt")) || tls.ServerName != "example.test" {
+		if !strings.HasSuffix(tls.CertificatePath, filepath.Join("certs", "selfsigned.crt")) || tls.ServerName != "example.test" {
 			t.Fatalf("%s tls = %#v", tag, tls)
 		}
 		if _, err := os.Stat(tls.CertificatePath); err != nil {
@@ -106,14 +105,11 @@ func TestSelfSignedInboundConfigAndLinks(t *testing.T) {
 	if !ok {
 		t.Fatal("subscription not ok")
 	}
-	_, _, hy2Fingerprint, err := EnsureSelfSignedCert(dir, "hy2", "example.test")
+	_, _, hy2Fingerprint, err := EnsureSelfSignedCert(dir, "example.test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, tuicFingerprint, err := EnsureSelfSignedCert(dir, "tuic", "example.test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	tuicFingerprint := hy2Fingerprint
 	for _, line := range strings.Split(links, "\n") {
 		parsed, err := url.Parse(line)
 		if err != nil {
@@ -144,5 +140,40 @@ func TestInboundSelfSignedCertDefaultsOff(t *testing.T) {
 	}
 	if inbound.SelfSignedCert {
 		t.Fatal("old state must default to panel certificate")
+	}
+}
+
+func TestEnsureSelfSignedCertMigratesLegacy(t *testing.T) {
+	legacyDir := t.TempDir()
+	_, _, legacyFingerprint, err := EnsureSelfSignedCert(legacyDir, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	legacyPath := filepath.Join(dir, "certs", "selfsigned")
+	if err := os.MkdirAll(legacyPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range []string{".crt", ".key"} {
+		body, err := os.ReadFile(filepath.Join(legacyDir, "certs", "selfsigned"+ext))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(legacyPath, "old-inbound"+ext), body, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	certPath, _, fingerprint, err := EnsureSelfSignedCert(dir, "example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fingerprint != legacyFingerprint {
+		t.Fatalf("migrated fingerprint = %q, want %q", fingerprint, legacyFingerprint)
+	}
+	if _, err := os.Stat(certPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(legacyPath, "old-inbound.crt")); err != nil {
+		t.Fatalf("legacy cert kept for rollback: %v", err)
 	}
 }

@@ -22,7 +22,7 @@ func TestSelfSignedCertToggleRoundTrip(t *testing.T) {
 	if !created.SelfSignedCert {
 		t.Fatal("selfSignedCert not saved")
 	}
-	certPath := filepath.Join(a.runtime.DataDir, "certs", "selfsigned", created.ID+".crt")
+	certPath := filepath.Join(a.runtime.DataDir, "certs", "selfsigned.crt")
 	if _, err := os.Stat(certPath); err != nil {
 		t.Fatalf("cert file: %v", err)
 	}
@@ -43,7 +43,7 @@ func TestSelfSignedCertToggleRoundTrip(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("delete: %d %s", w.Code, w.Body.String())
 	}
-	if _, err := os.Stat(certPath); !os.IsNotExist(err) {
-		t.Fatalf("cert not cleaned: %v", err)
+	if _, err := os.Stat(certPath); err != nil {
+		t.Fatalf("shared cert must survive inbound delete: %v", err)
 	}
 }

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/ptfpwcpzy/KotaUI/internal/config"
-	"github.com/ptfpwcpzy/KotaUI/internal/proxy"
 	"github.com/ptfpwcpzy/KotaUI/internal/store"
 )
 
@@ -82,7 +81,6 @@ func (a *App) inboundAction(w http.ResponseWriter, r *http.Request) {
 			badRequest(w, err)
 			return
 		}
-		proxy.RemoveSelfSignedCert(a.runtime.DataDir, id)
 	case http.MethodPatch:
 		var incoming config.Inbound
 		if err := decodeJSON(r, &incoming); err != nil {
