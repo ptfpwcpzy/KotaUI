@@ -58,7 +58,17 @@ case "$self" in
 esac
 
 # Certbot 仅在实际签发或续签成功后调用 deploy hook，避免每次例行检查都重启服务。
-"$CERTBOT_BIN" renew --quiet --deploy-hook "$self_q --reload-after-renewal"
+# IP 证书不能走 renew：renew 不从 renewal 配置恢复 ipaddrs，会报
+# "domains or ipaddrs parameter need to be not empty"。改用与安装时等价的
+# certonly 定向重签，--keep-until-expiring 保证未到期不重签。
+if [ "${KOTAUI_CERT_TYPE:-}" = ip ] && [ -n "${KOTAUI_DOMAIN:-}" ]; then
+  "$CERTBOT_BIN" certonly --standalone --non-interactive --agree-tos \
+    --keep-until-expiring --preferred-profile shortlived \
+    --cert-name "$KOTAUI_DOMAIN" --ip-address "$KOTAUI_DOMAIN" \
+    --deploy-hook "$self_q --reload-after-renewal"
+else
+  "$CERTBOT_BIN" renew --quiet --deploy-hook "$self_q --reload-after-renewal"
+fi
 }
 
 mkdir -p "$DATA_DIR" 2>/dev/null || true
