@@ -34,8 +34,12 @@ case "$0" in
   */*) self=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0");;
   *) self=$(command -v -- "$0" 2>/dev/null || printf '%s' "$0");;
 esac
-# 路径含空格等字符时单引号转义，避免 hook 的 shell 解析出错。
-self_q=$(printf "'%s'" "$(printf '%s' "$self" | sed "s/'/'\\\\''/g")")
+# Certbot 校验 hook 时拿首词去 which，带引号的路径找不到；无特殊字符裸传，
+# 含空格等字符时才单引号转义，避免 hook 的 shell 解析出错。
+case "$self" in
+  *[!A-Za-z0-9_@%+=:,./-]*) self_q=$(printf "'%s'" "$(printf '%s' "$self" | sed "s/'/'\\\\''/g")");;
+  *) self_q=$self;;
+esac
 
 # Certbot 仅在实际签发或续签成功后调用 deploy hook，避免每次例行检查都重启服务。
 if ! "$CERTBOT_BIN" renew --quiet --deploy-hook "$self_q --reload-after-renewal"; then
