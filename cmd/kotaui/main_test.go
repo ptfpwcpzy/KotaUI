@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -70,7 +71,7 @@ func TestLoadRuntimeReadsValidRuntimeEnv(t *testing.T) {
 	if strings.Contains(string(migrated), "strong-password") || strings.Contains(string(migrated), "KOTAUI_ADMIN_PASSWORD=") {
 		t.Fatalf("plaintext left in runtime.env:\n%s", migrated)
 	}
-	if !strings.Contains(string(migrated), "KOTAUI_ADMIN_PASSWORD_HASH="+runtime.AdminPassword) {
+	if !strings.Contains(string(migrated), "KOTAUI_ADMIN_PASSWORD_HASH='"+runtime.AdminPassword+"'") {
 		t.Fatalf("hash line missing in runtime.env:\n%s", migrated)
 	}
 	for _, line := range []string{"KOTAUI_PANEL_PORT=1989", "KOTAUI_ADMIN_USER=admin", "KOTAUI_DOMAIN=example.test"} {
@@ -179,7 +180,7 @@ func TestLoadRuntimeEnvPlainOverridesFileHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := "KOTAUI_ADMIN_PASSWORD_HASH=" + hash + "\nKOTAUI_DOMAIN=example.test\n"
+	body := "KOTAUI_ADMIN_PASSWORD_HASH='" + hash + "'\nKOTAUI_DOMAIN=example.test\n"
 	if err := os.WriteFile(filepath.Join(dir, "runtime.env"), []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -298,5 +299,90 @@ func TestRunHashPassword(t *testing.T) {
 		if err := runHashPassword(strings.NewReader(weak), &strings.Builder{}); err == nil {
 			t.Errorf("runHashPassword(%q) expected error", weak)
 		}
+	}
+}
+
+// sourceRuntimeEnvHash 用 sh set -u source runtime.env 并打印哈希值，
+// 复现 kota 菜单的读取方式：未加引号时 $600000 会报 parameter not set。
+func sourceRuntimeEnvHash(t *testing.T, path string) string {
+	t.Helper()
+	out, err := exec.Command("sh", "-c", `set -u; . "$1"; printf %s "$KOTAUI_ADMIN_PASSWORD_HASH"`, "sh", path).Output()
+	if err != nil {
+		t.Fatalf("sh source runtime.env failed: %v", err)
+	}
+	return string(out)
+}
+
+// 迁移写出的 runtime.env 必须能被 shell source，哈希完整无展开。
+func TestMigratedRuntimeEnvShellSourceable(t *testing.T) {
+	dir := t.TempDir()
+	body := "KOTAUI_ADMIN_USER=admin\nKOTAUI_ADMIN_PASSWORD=<redacted>\n"
+	if err := os.WriteFile(filepath.Join(dir, "runtime.env"), []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	clearRuntimeEnv(t)
+	t.Setenv("KOTAUI_DATA_DIR", dir)
+	runtime, err := loadRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sourceRuntimeEnvHash(t, filepath.Join(dir, "runtime.env")); got != runtime.AdminPassword {
+		t.Fatalf("sourced hash = %q, want %q", got, runtime.AdminPassword)
+	}
+}
+
+// 旧版迁移写坏的未加引号哈希行，面板启动时自愈成单引号，
+// 校验值不变（旧会话不失效），之后 shell 能正常 source。
+func TestLoadRuntimeRepairsUnquotedHashLine(t *testing.T) {
+	dir := t.TempDir()
+	hash, err := app.HashAdminPassword("file-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "KOTAUI_ADMIN_USER=admin\nKOTAUI_ADMIN_PASSWORD_HASH=" + hash + "\nKOTAUI_DOMAIN=example.test\n"
+	if err := os.WriteFile(filepath.Join(dir, "runtime.env"), []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	clearRuntimeEnv(t)
+	t.Setenv("KOTAUI_DATA_DIR", dir)
+	runtime, err := loadRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.AdminPassword != hash || !app.VerifyAdminPassword(runtime.AdminPassword, "file-password") {
+		t.Fatalf("verifier changed or does not verify: %q", runtime.AdminPassword)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "runtime.env"))
+	if !strings.Contains(string(after), "KOTAUI_ADMIN_PASSWORD_HASH='"+hash+"'") {
+		t.Fatalf("hash line not repaired:\n%s", after)
+	}
+	if got := sourceRuntimeEnvHash(t, filepath.Join(dir, "runtime.env")); got != hash {
+		t.Fatalf("sourced hash = %q, want %q", got, hash)
+	}
+}
+
+// 菜单/install 写的带单引号哈希行正常解析校验，文件不被改动。
+func TestLoadRuntimeQuotedHashVerifies(t *testing.T) {
+	dir := t.TempDir()
+	hash, err := app.HashAdminPassword("file-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "KOTAUI_ADMIN_PASSWORD_HASH='" + hash + "'\n"
+	if err := os.WriteFile(filepath.Join(dir, "runtime.env"), []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	clearRuntimeEnv(t)
+	t.Setenv("KOTAUI_DATA_DIR", dir)
+	runtime, err := loadRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !app.VerifyAdminPassword(runtime.AdminPassword, "file-password") {
+		t.Fatal("quoted hash does not verify")
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "runtime.env"))
+	if string(after) != body {
+		t.Fatalf("runtime.env modified:\n%s", after)
 	}
 }

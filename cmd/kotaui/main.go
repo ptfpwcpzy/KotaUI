@@ -128,6 +128,13 @@ func resolveAdminPassword(runtimeEnvPath string, values map[string]string) (stri
 	fileHash := values["KOTAUI_ADMIN_PASSWORD_HASH"]
 	filePlain := values["KOTAUI_ADMIN_PASSWORD"]
 
+	// 旧版迁移写出的哈希行没加引号，hash 里的 $600000 会被 shell
+	// source 时当成位置参数，kota 菜单直接报错。启动时先自愈成
+	// 单引号写法，不依赖 kota 脚本；失败只记日志，不阻止启动。
+	if err := repairUnquotedHashLine(runtimeEnvPath); err != nil {
+		log.Printf("修复 runtime.env 哈希行引号失败：%v", err)
+	}
+
 	migratedHash := ""
 	switch {
 	case filePlain != "" && fileHash == "":
@@ -200,7 +207,7 @@ func migrateRuntimeEnvPassword(path, plain string) (string, error) {
 			switch runtimeEnvLineKey(line) {
 			case "KOTAUI_ADMIN_PASSWORD":
 				if !replaced {
-					out = append(out, "KOTAUI_ADMIN_PASSWORD_HASH="+hash)
+					out = append(out, adminPasswordHashLine(hash))
 					replaced = true
 				}
 			case "KOTAUI_ADMIN_PASSWORD_HASH":
@@ -211,7 +218,7 @@ func migrateRuntimeEnvPassword(path, plain string) (string, error) {
 			}
 		}
 		if !replaced {
-			out = append(out, "KOTAUI_ADMIN_PASSWORD_HASH="+hash)
+			out = append(out, adminPasswordHashLine(hash))
 		}
 		return out
 	})
@@ -219,6 +226,60 @@ func migrateRuntimeEnvPassword(path, plain string) (string, error) {
 		return "", err
 	}
 	return hash, nil
+}
+
+// adminPasswordHashLine 生成带单引号的哈希行，与 kota 菜单、install.sh
+// 写出格式一致。hash 含 $，不加引号会被 shell source 时展开。
+func adminPasswordHashLine(hash string) string {
+	return "KOTAUI_ADMIN_PASSWORD_HASH=" + shellQuote(hash)
+}
+
+// shellQuote 单引号转义一个值，写进 runtime.env 时用。
+func shellQuote(v string) string {
+	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+}
+
+// repairUnquotedHashLine 把 runtime.env 里未用单引号包裹的有效哈希行
+// 改成单引号写法（旧版迁移写坏的文件自愈）。已是单引号、或值不是
+// 有效哈希时不动文件。
+func repairUnquotedHashLine(path string) error {
+	body, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	needsRepair := false
+	for _, line := range strings.Split(string(body), "\n") {
+		if runtimeEnvLineKey(line) != "KOTAUI_ADMIN_PASSWORD_HASH" {
+			continue
+		}
+		raw := strings.TrimSpace(strings.SplitN(strings.TrimSpace(line), "=", 2)[1])
+		if strings.HasPrefix(raw, "'") {
+			continue
+		}
+		if app.IsAdminPasswordHash(shellUnquote(raw)) {
+			needsRepair = true
+		}
+	}
+	if !needsRepair {
+		return nil
+	}
+	return rewriteRuntimeEnv(path, func(lines []string) []string {
+		out := make([]string, 0, len(lines))
+		for _, line := range lines {
+			if runtimeEnvLineKey(line) == "KOTAUI_ADMIN_PASSWORD_HASH" {
+				raw := strings.TrimSpace(strings.SplitN(strings.TrimSpace(line), "=", 2)[1])
+				if !strings.HasPrefix(raw, "'") && app.IsAdminPasswordHash(shellUnquote(raw)) {
+					out = append(out, adminPasswordHashLine(shellUnquote(raw)))
+					continue
+				}
+			}
+			out = append(out, line)
+		}
+		return out
+	})
 }
 
 func dropRuntimeEnvKey(lines []string, key string) []string {
