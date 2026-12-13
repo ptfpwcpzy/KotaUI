@@ -40,7 +40,11 @@ func Write(state config.State, runtime config.Runtime) error {
 					users = append(users, map[string]any{"name": client.Username, "password": secret})
 				}
 			}
-			tls := map[string]any{"enabled": true, "certificate_path": runtime.TLSCert, "key_path": runtime.TLSKey, "server_name": runtime.Domain}
+			certPath, keyPath, _, err := inboundTLS(inbound, runtime)
+			if err != nil {
+				return err
+			}
+			tls := map[string]any{"enabled": true, "certificate_path": certPath, "key_path": keyPath, "server_name": tlsServerName(inbound, runtime)}
 
 			entry := map[string]any{"type": "hysteria2", "tag": inbound.ID, "listen": inbound.Listen, "listen_port": inbound.Port, "users": users, "tls": tls, "up_mbps": inbound.UpMbps, "down_mbps": inbound.DownMbps}
 			if inbound.ObfsPassword != "" {
@@ -54,7 +58,11 @@ func Write(state config.State, runtime config.Runtime) error {
 					users = append(users, map[string]any{"name": client.Username, "uuid": uuid, "password": password})
 				}
 			}
-			tls := map[string]any{"enabled": true, "certificate_path": runtime.TLSCert, "key_path": runtime.TLSKey, "server_name": runtime.Domain, "alpn": []string{"h3"}}
+			certPath, keyPath, _, err := inboundTLS(inbound, runtime)
+			if err != nil {
+				return err
+			}
+			tls := map[string]any{"enabled": true, "certificate_path": certPath, "key_path": keyPath, "server_name": tlsServerName(inbound, runtime), "alpn": []string{"h3"}}
 			inbounds = append(inbounds, map[string]any{"type": "tuic", "tag": inbound.ID, "listen": inbound.Listen, "listen_port": inbound.Port, "users": users, "congestion_control": "cubic", "auth_timeout": "3s", "zero_rtt_handshake": false, "heartbeat": "10s", "tls": tls})
 		case "shadowsocks2022":
 			users := []map[string]any{}
@@ -354,7 +362,15 @@ func Subscription(state config.State, runtime config.Runtime, username string) (
 				query.Set("headerType", "none")
 				links = append(links, fmt.Sprintf("vless://%s@%s:%d?%s#%s", url.PathEscape(secret), host, inbound.Port, query.Encode(), url.QueryEscape(label)))
 			case "hysteria2":
-				query := url.Values{"sni": []string{runtime.Domain}, "insecure": []string{"0"}}
+				query := url.Values{"sni": []string{tlsServerName(inbound, runtime)}, "insecure": []string{"0"}}
+				if inbound.SelfSignedCert {
+					_, _, fingerprint, err := inboundTLS(inbound, runtime)
+					if err != nil {
+						continue
+					}
+					query.Set("insecure", "1")
+					query.Set("pinSHA256", fingerprint)
+				}
 				if inbound.ObfsPassword != "" {
 					query.Set("obfs", "salamander")
 					query.Set("obfs-password", inbound.ObfsPassword)
@@ -366,7 +382,16 @@ func Subscription(state config.State, runtime config.Runtime, username string) (
 				if password == "" {
 					continue
 				}
-				query := url.Values{"alpn": []string{"h3"}, "congestion_control": []string{"cubic"}, "udp_relay_mode": []string{"native"}, "sni": []string{runtime.Domain}, "allow_insecure": []string{"0"}}
+				query := url.Values{"alpn": []string{"h3"}, "congestion_control": []string{"cubic"}, "udp_relay_mode": []string{"native"}, "sni": []string{tlsServerName(inbound, runtime)}, "allow_insecure": []string{"0"}}
+				if inbound.SelfSignedCert {
+					_, _, fingerprint, err := inboundTLS(inbound, runtime)
+					if err != nil {
+						continue
+					}
+					query.Set("allow_insecure", "1")
+					query.Set("pinSHA256", fingerprint)
+					query.Set("pcs", fingerprint)
+				}
 				links = append(links, fmt.Sprintf("tuic://%s:%s@%s:%d?%s#%s", url.PathEscape(secret), url.PathEscape(password), shareHost(inbound, runtime), inbound.Port, query.Encode(), url.QueryEscape(label)))
 			case "shadowsocks2022":
 				// SIP022 / SS2022 userinfo is literal method:server-key:user-key, not legacy Base64 userinfo.

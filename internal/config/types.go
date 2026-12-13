@@ -139,6 +139,7 @@ type Inbound struct {
 	ObfsPassword    string `json:"obfsPassword,omitempty"`
 	ServerPassword  string `json:"serverPassword,omitempty"`
 	UseIPv6         bool   `json:"useIPv6,omitempty"`
+	SelfSignedCert  bool   `json:"selfSignedCert,omitempty"`
 }
 
 type Client struct {

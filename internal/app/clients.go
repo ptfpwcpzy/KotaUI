@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ptfpwcpzy/KotaUI/internal/config"
+	"github.com/ptfpwcpzy/KotaUI/internal/proxy"
 	"github.com/ptfpwcpzy/KotaUI/internal/store"
 )
 
@@ -81,6 +82,7 @@ func (a *App) inboundAction(w http.ResponseWriter, r *http.Request) {
 			badRequest(w, err)
 			return
 		}
+		proxy.RemoveSelfSignedCert(a.runtime.DataDir, id)
 	case http.MethodPatch:
 		var incoming config.Inbound
 		if err := decodeJSON(r, &incoming); err != nil {
@@ -614,6 +616,9 @@ func validateInbound(v *config.Inbound) error {
 	}
 	if v.UseIPv6 && !hasGlobalIPv6() {
 		return errors.New("已开启 IPv6 分享，但服务器未检测到公网 IPv6 地址")
+	}
+	if v.Type != "hysteria2" && v.Type != "tuic" {
+		v.SelfSignedCert = false
 	}
 	switch v.Type {
 	case "reality":

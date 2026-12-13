@@ -2,7 +2,7 @@
 (() => {
   function fields(type, existing) {
     if (type !== 'tuic') return window.protocolFields(type, existing);
-    return '';
+    return `<div class="access-toggle"><div><b>使用自签证书</b></div><label class="switch" title="使用自签证书"><input type="checkbox" name="selfSignedCert" ${existing?.selfSignedCert ? 'checked' : ''}><span></span></label></div>`;
   }
 
   window.inboundModal = function inboundModalWithTUIC(existing, forcedType) {
@@ -19,6 +19,7 @@
         input.port = Number(input.port);
         input.handshakePort = Number(input.handshakePort || 443);
         input.useIPv6 = form.get('useIPv6') === 'on';
+        input.selfSignedCert = form.get('selfSignedCert') === 'on';
         const obfsOn = form.get('obfsEnabled') === 'on';
         input.obfsPassword = obfsOn ? ((existing && existing.obfsPassword) || window.randomHex(16)) : '';
         delete input.obfsEnabled;
