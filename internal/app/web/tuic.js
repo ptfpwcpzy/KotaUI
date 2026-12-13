@@ -16,7 +16,6 @@
       draft.useIPv6 = f.get('useIPv6') === 'on';
       draft.selfSignedCert = f.get('selfSignedCert') === 'on';
       draft.obfsEnabled = f.get('obfsEnabled') === 'on';
-      draft.obfsPassword = draft.obfsEnabled ? (currentExisting?.obfsPassword || '') : '';
       draft.handshakeServer = f.get('handshakeServer') || currentExisting?.handshakeServer || '';
       draft.sni = f.get('sni') || draft.handshakeServer;
     }
@@ -44,11 +43,11 @@
         input.useIPv6 = form.get('useIPv6') === 'on';
         input.listen = input.useIPv6 ? '::' : '0.0.0.0';
         input.selfSignedCert = form.get('selfSignedCert') === 'on';
-        const obfsOn = form.get('obfsEnabled') === 'on';
-        input.obfsPassword = obfsOn ? ((existing && existing.obfsPassword) || window.randomHex(16)) : '';
+        // 只传开关：混淆密码由后端保留旧值或首次开启时生成，
+        // 编辑入站不会换掉订阅里的 obfs-password。
+        input.obfsEnabled = form.get('obfsEnabled') === 'on';
         input.upMbps = Number(existing?.upMbps || input.upMbps || 0);
         input.downMbps = Number(existing?.downMbps || input.downMbps || 0);
-        delete input.obfsEnabled;
         const created = await window.api(existing?.id ? `/api/inbounds/${existing.id}` : '/api/inbounds', {method: existing?.id ? 'PATCH' : 'POST', body: JSON.stringify(input)});
         window.closeModal();
         await window.load();

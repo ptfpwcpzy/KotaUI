@@ -20,13 +20,21 @@ import (
 func (a *App) inbounds(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, http.StatusOK, a.store.Snapshot().Inbounds)
+		writeJSON(w, http.StatusOK, toPublicInbounds(a.store.Snapshot().Inbounds))
 	case http.MethodPost:
-		var inbound config.Inbound
-		if err := decodeJSON(r, &inbound); err != nil {
+		var request inboundPatchRequest
+		if err := decodeJSON(r, &request); err != nil {
 			badRequest(w, err)
 			return
 		}
+		inbound := request.Inbound
+		if request.UseIPv6 != nil {
+			inbound.UseIPv6 = *request.UseIPv6
+		}
+		if request.Listen != nil {
+			inbound.Listen = *request.Listen
+		}
+		resolveObfsPassword(&inbound, request.ObfsEnabled, request.ObfsPassword, "")
 		if err := a.prepareRealityInbound(&inbound); err != nil {
 			serverError(w, err)
 			return
@@ -53,18 +61,46 @@ func (a *App) inbounds(w http.ResponseWriter, r *http.Request) {
 			badRequest(w, err)
 			return
 		}
-		writeJSON(w, http.StatusCreated, inbound)
+		writeJSON(w, http.StatusCreated, toPublicInbound(inbound))
 	default:
 		methodNotAllowed(w)
 	}
 }
 
 // inboundPatchRequest 的指针字段区分未传与传空/false（见 PATCH 处理）。
+// obfsEnabled 是页面用的混淆开关：密码本身不下发，保存时后端保留旧
+// 密码或首次开启时生成，编辑入站不会换掉订阅里的 obfs-password。
+// obfsPassword 仅为兼容旧请求保留。
 type inboundPatchRequest struct {
 	config.Inbound
 	ObfsPassword *string `json:"obfsPassword"`
+	ObfsEnabled  *bool   `json:"obfsEnabled"`
 	UseIPv6      *bool   `json:"useIPv6"`
 	Listen       *string `json:"listen"`
+}
+
+// resolveObfsPassword 按混淆开关定最终密码：关则清，开则优先保留
+// 已存密码（订阅节点参数不变），没有已存才生成。没传开关时兼容
+// 旧请求：传了 obfsPassword 用传的，没传保留已存。
+func resolveObfsPassword(inbound *config.Inbound, enabled *bool, password *string, current string) {
+	if inbound.Type != "hysteria2" {
+		inbound.ObfsPassword = ""
+		return
+	}
+	switch {
+	case enabled != nil && !*enabled:
+		inbound.ObfsPassword = ""
+	case enabled != nil && current != "":
+		inbound.ObfsPassword = current
+	case enabled != nil && password != nil && *password != "":
+		inbound.ObfsPassword = *password
+	case enabled != nil:
+		inbound.ObfsPassword = config.RandomHex(16)
+	case password != nil:
+		inbound.ObfsPassword = *password
+	default:
+		inbound.ObfsPassword = current
+	}
 }
 
 func (a *App) inboundAction(w http.ResponseWriter, r *http.Request) {
@@ -108,11 +144,7 @@ func (a *App) inboundAction(w http.ResponseWriter, r *http.Request) {
 			if incoming.ServerPassword == "" {
 				incoming.ServerPassword = current.ServerPassword
 			}
-			if patch.ObfsPassword != nil {
-				incoming.ObfsPassword = *patch.ObfsPassword
-			} else {
-				incoming.ObfsPassword = current.ObfsPassword
-			}
+			resolveObfsPassword(&incoming, patch.ObfsEnabled, patch.ObfsPassword, current.ObfsPassword)
 			if patch.UseIPv6 != nil {
 				incoming.UseIPv6 = *patch.UseIPv6
 			} else if patch.Listen == nil {
@@ -203,7 +235,7 @@ func (a *App) clients(w http.ResponseWriter, r *http.Request) {
 			traffic := snapshot.RelayTraffic
 			clients = append(clients, config.Client{ID: "relay", Username: "中转主机A", Relay: true, InboundIDs: []string{}, UsedBytes: traffic.UsedBytes, MonthlyUsedBytes: traffic.MonthlyUsedBytes, DailyUsedBytes: traffic.DailyUsedBytes})
 		}
-		writeJSON(w, http.StatusOK, clients)
+		writeJSON(w, http.StatusOK, toPublicClients(clients))
 	case http.MethodPost:
 		var request clientCreateRequest
 
@@ -283,7 +315,7 @@ func (a *App) clients(w http.ResponseWriter, r *http.Request) {
 		}
 		a.syncSpeedLimits()
 		a.enforceMaxOnlineIPs()
-		writeJSON(w, http.StatusCreated, client)
+		writeJSON(w, http.StatusCreated, toPublicClient(client))
 	default:
 		methodNotAllowed(w)
 	}
@@ -658,6 +690,9 @@ func validateInbound(v *config.Inbound) error {
 	}
 	if v.Type != "hysteria2" && v.Type != "tuic" {
 		v.SelfSignedCert = false
+	}
+	if v.Type != "hysteria2" {
+		v.ObfsPassword = ""
 	}
 	switch v.Type {
 	case "reality":

@@ -29,9 +29,6 @@ unshare --user --map-root-user --mount --pid --fork --mount-proc /bin/sh -c '
     set -eu
     export PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
     export KOTAUI_SOURCE_DIR=/opt/kotaui-source
-    export KOTAUI_PREFIX=/opt/kotaui
-    export KOTAUI_DATA_DIR=/var/lib/kotaui
-    export KOTAUI_BIN_DIR=/usr/local/bin
     export KOTAUI_NONINTERACTIVE=1
     export KOTAUI_CERT_TYPE=$CERT_TYPE
     export KOTAUI_CERT_SUBJECT=$CERT_SUBJECT

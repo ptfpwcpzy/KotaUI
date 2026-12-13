@@ -1,8 +1,11 @@
 #!/bin/sh
 set -u
 
-DATA_DIR="${KOTAUI_DATA_DIR:-/var/lib/kotaui}"
-KOTA_BIN="${KOTAUI_KOTA_BIN:-/usr/local/bin/kota}"
+# 安装路径固定，不提供自定义入口；环境里残留的旧路径变量一律忽略。
+DATA_DIR=/var/lib/kotaui
+KOTA_BIN=/usr/local/bin/kota
+unset KOTAUI_PREFIX KOTAUI_BIN_DIR KOTAUI_KOTA_BIN
+KOTAUI_DATA_DIR=$DATA_DIR
 STATUS_FILE="$DATA_DIR/update.status"
 LOG_FILE="$DATA_DIR/update.log"
 CONTEXT_FILE="$DATA_DIR/update.context"

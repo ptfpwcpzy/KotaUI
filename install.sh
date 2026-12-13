@@ -110,9 +110,6 @@ ask(){
 # 单引号转义一个值，写进 runtime.env / conf.d 时用（shell 和面板解析器都认）。
 sq(){ printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
-# rm -rf 前的路径守卫：空、/、.、.. 一律拒绝。
-path_guard_ok(){ case "$1" in ''|/|.|..) return 1;; *) return 0;; esac; }
-
 # 原子替换一个文件：先装到同目录临时文件再 mv。直接 install 到目标
 # 在部分 BusyBox 构建上是截断原文件，目标正被运行（面板/核心/脚本）
 # 时会写坏正在执行的程序；mv 换 inode，运行中的进程不受影响。
@@ -256,9 +253,14 @@ prepare_go_cache() {
   install -d -m 700 "$HOME/go/pkg/mod" "$HOME/.cache/go-build"
 }
 
-PREFIX=${KOTAUI_PREFIX:-/opt/kotaui}
-DATA_DIR=${KOTAUI_DATA_DIR:-/var/lib/kotaui}
-BIN_DIR=${KOTAUI_BIN_DIR:-/usr/local/bin}
+# 安装路径固定，不提供自定义入口：服务单元、脚本、面板都按这三个
+# 路径写死，自定义只会装出一套对不上的文件。环境里残留的旧路径
+# 变量一律忽略并清掉，不让它带偏安装或子进程。
+PREFIX=/opt/kotaui
+DATA_DIR=/var/lib/kotaui
+BIN_DIR=/usr/local/bin
+unset KOTAUI_PREFIX KOTAUI_BIN_DIR
+KOTAUI_DATA_DIR=$DATA_DIR
 SOURCE_DIR=${KOTAUI_SOURCE_DIR:-}
 PANEL_PORT=${KOTAUI_PANEL_PORT:-}
 PANEL_PATH=${KOTAUI_PANEL_PATH:-}
@@ -270,15 +272,10 @@ CERT_EMAIL=${KOTAUI_CERT_EMAIL:-}
 CERTBOT_BIN=${KOTAUI_CERTBOT_BIN:-certbot}
 GO_BIN=${KOTAUI_GO_BIN:-}
 GO_VERSION=${KOTAUI_GO_VERSION:-go1.26.12}
-GO_TOOLCHAIN_DIR=${KOTAUI_GO_TOOLCHAIN_DIR:-$PREFIX/go}
+GO_TOOLCHAIN_DIR=$PREFIX/go
 
 [ "$(id -u)" -eq 0 ] || { printf '%s\n' '请使用 root 身份运行安装器。' >&2; exit 1; }
 export GIT_TERMINAL_PROMPT=0
-# 后面有多处 rm -rf "$PREFIX/..."，路径为空或 / 时直接拒绝。
-path_guard_ok "$PREFIX" || fail "安装目录不安全：PREFIX=$PREFIX"
-path_guard_ok "$DATA_DIR" || fail "数据目录不安全：DATA_DIR=$DATA_DIR"
-path_guard_ok "$BIN_DIR" || fail "命令目录不安全：BIN_DIR=$BIN_DIR"
-path_guard_ok "$GO_TOOLCHAIN_DIR" || fail "Go 工具链目录不安全：$GO_TOOLCHAIN_DIR"
 
 welcome(){
   clear_screen
@@ -666,15 +663,17 @@ choose_admin(){
 
 # 运行依赖：成品路径下不需要 Go，但 git 必须装——自动更新靠
 # git ls-remote 判版，成品拿不到时回落源码靠 git clone。
+# flock 是更新/续签互斥锁的依赖：Alpine 包名就叫 flock，
+# Debian/Ubuntu 在 util-linux 里。没它锁会静默失效，必须装上。
 _install_deps(){
   . /etc/os-release 2>/dev/null || true
   case "${ID:-}" in
     alpine)
-      apk add --no-cache ca-certificates curl certbot openssl iputils python3 py3-pip py3-virtualenv git
+      apk add --no-cache ca-certificates curl certbot openssl iputils python3 py3-pip py3-virtualenv git flock
       ;;
     debian|ubuntu)
       apt-get update -qq
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl certbot openssl iputils-ping python3 python3-venv python3-pip git
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl certbot openssl iputils-ping python3 python3-venv python3-pip git util-linux
       ;;
   esac
 }
@@ -696,22 +695,70 @@ install_packages(){
   . /etc/os-release 2>/dev/null || true
   case "${ID:-}" in alpine|debian|ubuntu) ;; *) fail '当前仅支持 Alpine、Debian 和 Ubuntu。';; esac
   task "安装系统依赖" _install_deps || fail '安装运行环境失败。请执行 df -h 查看磁盘是否已满，清理后再重新安装。'
+  command -v flock >/dev/null 2>&1 || fail '未找到 flock（更新/续签互斥锁依赖），请手动安装后重试：Alpine 执行 apk add flock，Debian/Ubuntu 执行 apt-get install util-linux。'
+}
+
+certbot_supports_ip(){
+  [ -x "$1" ] || command -v "$1" >/dev/null 2>&1 || return 1
+  "$1" --help all 2>&1 | grep -q -- '--ip-address'
+}
+
+# 在程序目录重建专用 Certbot venv。venv 放程序目录：续签 unit 在
+# 面板沙箱外以 root 运行这个 venv，放数据目录的话面板进程（可写
+# 数据目录）能篡改它逃出沙箱；程序目录对面板只读。更新替换不清
+# 理这个目录，卸载删 PREFIX 一并带走。失败返回非零并清掉半成品，
+# 调用方决定回落旧 venv 还是报错。
+build_ip_certbot_venv(){
+  venv="$PREFIX/certbot-venv"
+  install -d -m 755 "$PREFIX" || return 1
+  case "$venv" in */certbot-venv) rm -rf "$venv" || return 1;; *) return 1;; esac
+  if ! task "创建 Certbot 运行环境" python3 -m venv "$venv" \
+    || ! task "安装新版 Certbot" "$venv/bin/pip" install --quiet --upgrade 'certbot>=5.4' \
+    || ! certbot_supports_ip "$venv/bin/certbot"; then
+    case "$venv" in */certbot-venv) rm -rf "$venv" 2>/dev/null || true;; esac
+    return 1
+  fi
+}
+
+# 清理旧版放在数据目录的 venv（面板可写）。只在新位置已确认可用
+# 后调用；删不掉只警告，不挡安装/续签。
+cleanup_old_certbot_venv(){
+  old_venv="$DATA_DIR/certbot-venv"
+  [ -e "$old_venv" ] || [ -L "$old_venv" ] || return 0
+  case "$old_venv" in */certbot-venv) rm -rf "$old_venv" 2>/dev/null || warn "旧 Certbot 运行环境清理失败：$old_venv";; esac
 }
 
 prepare_ip_certbot(){
   [ "$CERT_TYPE" = ip ] || return 0
-  if "$CERTBOT_BIN" --help all 2>&1 | grep -q -- '--ip-address'; then return 0; fi
-  sub_note "系统 Certbot 不支持 IP 证书，正在准备专用版本…"
-  # venv 放程序目录：续签 unit 在面板沙箱外以 root 运行这个 venv，
-  # 放数据目录的话面板进程（可写数据目录）能篡改它逃出沙箱；
-  # 程序目录对面板只读。更新替换不清理这个目录，卸载删 PREFIX 一并带走。
-  install -d -m 755 "$PREFIX"
   venv="$PREFIX/certbot-venv"
-  case "$venv" in */certbot-venv) rm -rf "$venv";; *) fail "Certbot 运行环境路径不安全：$venv";; esac
-  task "创建 Certbot 运行环境" python3 -m venv "$venv" || fail '无法创建 Certbot 运行环境。'
-  task "安装新版 Certbot" "$venv/bin/pip" install --quiet --upgrade 'certbot>=5.4' || fail '无法安装支持 IP 证书的 Certbot。'
-  CERTBOT_BIN="$venv/bin/certbot"
-  "$CERTBOT_BIN" --help all 2>&1 | grep -q -- '--ip-address' || fail '新版 Certbot 未提供 IP 证书功能。'
+  old_venv="$DATA_DIR/certbot-venv"
+  # 程序目录 venv 已可用：直接用，并清掉旧数据目录 venv。
+  if certbot_supports_ip "$venv/bin/certbot"; then
+    CERTBOT_BIN="$venv/bin/certbot"
+    cleanup_old_certbot_venv
+  elif [ -e "$old_venv" ] || [ -L "$old_venv" ]; then
+    # 旧安装的 venv 还在面板可写的数据目录：迁移（重建）到程序
+    # 目录。迁移失败不挡安装：旧 venv 还能用就先回落它继续，
+    # 下次续签时 kota-cert-renew 会再试迁移。
+    sub_note "正在把专用 Certbot 迁移到程序目录…"
+    if build_ip_certbot_venv; then
+      CERTBOT_BIN="$venv/bin/certbot"
+      cleanup_old_certbot_venv
+    elif certbot_supports_ip "$old_venv/bin/certbot"; then
+      warn "专用 Certbot 迁移失败，本次先用旧运行环境，下次续签自动重试。"
+      CERTBOT_BIN="$old_venv/bin/certbot"
+    elif certbot_supports_ip "$CERTBOT_BIN"; then
+      warn "专用 Certbot 迁移失败，本次先用系统 Certbot。"
+    else
+      fail '无法安装支持 IP 证书的 Certbot，请检查网络后重试。'
+    fi
+  elif certbot_supports_ip "$CERTBOT_BIN"; then
+    return 0
+  else
+    sub_note "系统 Certbot 不支持 IP 证书，正在准备专用版本…"
+    build_ip_certbot_venv || fail '无法安装支持 IP 证书的 Certbot，请检查网络后重试。'
+    CERTBOT_BIN="$venv/bin/certbot"
+  fi
   # runtime.env 在申请证书之前就写好了，里面记的还是系统 certbot；
   # 不回写这一行，续签就会用旧 certbot 报不认 --ip-address。
   if [ -f "$DATA_DIR/runtime.env" ]; then

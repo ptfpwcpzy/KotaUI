@@ -51,6 +51,9 @@ func (a *App) controlManagedSingBox(action string) error {
 }
 
 func (a *App) restartManagedSingBox() error {
+	if a.restartCore != nil {
+		return a.restartCore()
+	}
 	return a.controlManagedSingBox("restart")
 }
 

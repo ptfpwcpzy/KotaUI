@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"log"
 	"net"
 	"net/http"
@@ -84,7 +85,16 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (a *App) logout(w http.ResponseWriter, _ *http.Request) {
+// logout 服务端失效当前会话：旧 cookie 即使被留存也不能再用，
+// 失效名单落盘，面板重启后仍然失效。只失效当前会话，
+// 其它设备登录不受影响。
+func (a *App) logout(w http.ResponseWriter, r *http.Request) {
+	if cookie, err := r.Cookie("kotaui_session"); err == nil {
+		if err := a.revokeSession(cookie.Value); err != nil {
+			serverError(w, err)
+			return
+		}
+	}
 	http.SetCookie(w, &http.Cookie{Name: "kotaui_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -255,26 +265,160 @@ func sessionKey(runtime config.Runtime) ([]byte, error) {
 	return key, nil
 }
 
+// signSession 签发带随机 id 的会话：每台设备每次登录 id 都不同，
+// 退出登录时只失效这一张。旧格式（只有到期时间）仍可校验，
+// 退出时按整张 cookie 失效，升级不踢人。
 func (a *App) signSession(expiry time.Time) string {
-	payload := strconv.FormatInt(expiry.Unix(), 10)
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		panic(err)
+	}
+	payload := strconv.FormatInt(expiry.Unix(), 10) + ":" + hex.EncodeToString(id)
 	mac := hmac.New(sha256.New, a.key)
 	_, _ = mac.Write([]byte(payload))
 	return base64.RawURLEncoding.EncodeToString([]byte(payload + ":" + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))))
 }
 
-func (a *App) verifySession(value string) bool {
-	raw, e := base64.RawURLEncoding.DecodeString(value)
-	if e != nil {
-		return false
+// parseSession 校验签名与到期，返回失效名单用的键与到期时间。
+func (a *App) parseSession(value string) (revocationKey string, expiry int64, ok bool) {
+	raw, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil {
+		return "", 0, false
 	}
 	parts := strings.Split(string(raw), ":")
-	if len(parts) != 2 {
+	if len(parts) != 2 && len(parts) != 3 {
+		return "", 0, false
+	}
+	stamp, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || time.Now().Unix() > stamp {
+		return "", 0, false
+	}
+	payload := parts[0]
+	if len(parts) == 3 {
+		if _, err := hex.DecodeString(parts[1]); err != nil || len(parts[1]) != 32 {
+			return "", 0, false
+		}
+		payload = parts[0] + ":" + parts[1]
+	}
+	mac := hmac.New(sha256.New, a.key)
+	_, _ = mac.Write([]byte(payload))
+	expected := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(parts[len(parts)-1]), []byte(expected)) {
+		return "", 0, false
+	}
+	identity := value
+	if len(parts) == 3 {
+		identity = parts[1]
+	}
+	sum := sha256.Sum256([]byte(identity))
+	return hex.EncodeToString(sum[:]), stamp, true
+}
+
+func (a *App) verifySession(value string) bool {
+	key, _, ok := a.parseSession(value)
+	if !ok {
 		return false
 	}
-	stamp, e := strconv.ParseInt(parts[0], 10, 64)
-	if e != nil || time.Now().Unix() > stamp {
-		return false
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	_, revoked := a.revokedSessions[key]
+	return !revoked
+}
+
+// revokeSession 把当前会话加入失效名单并落盘；签名无效或已过期的
+// cookie 无需记录。落盘失败返回错误，不假装已退出。
+func (a *App) revokeSession(value string) error {
+	key, expiry, ok := a.parseSession(value)
+	if !ok {
+		return nil
 	}
-	expected := a.signSession(time.Unix(stamp, 0))
-	return hmac.Equal([]byte(value), []byte(expected))
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	if a.revokedSessions == nil {
+		a.revokedSessions = map[string]int64{}
+	}
+	previous, existed := a.revokedSessions[key]
+	a.revokedSessions[key] = expiry
+	if err := saveRevokedSessions(a.runtime.DataDir, a.revokedSessions); err != nil {
+		if existed {
+			a.revokedSessions[key] = previous
+		} else {
+			delete(a.revokedSessions, key)
+		}
+		return err
+	}
+	return nil
+}
+
+func revokedSessionsPath(dataDir string) string {
+	return filepath.Join(dataDir, "revoked-sessions.json")
+}
+
+// loadRevokedSessions 读失效名单并清掉已过期的条目。文件损坏时
+// 报错拒绝启动（fail-closed），不能让已退出的会话悄悄复活。
+func loadRevokedSessions(dataDir string) (map[string]int64, error) {
+	body, err := os.ReadFile(revokedSessionsPath(dataDir))
+	if os.IsNotExist(err) {
+		return map[string]int64{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	sessions := map[string]int64{}
+	if err := json.Unmarshal(body, &sessions); err != nil {
+		return nil, err
+	}
+	now := time.Now().Unix()
+	for key, expiry := range sessions {
+		if expiry < now {
+			delete(sessions, key)
+		}
+	}
+	return sessions, nil
+}
+
+func saveRevokedSessions(dataDir string, sessions map[string]int64) error {
+	if err := os.MkdirAll(dataDir, 0700); err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	pruned := make(map[string]int64, len(sessions))
+	for key, expiry := range sessions {
+		if expiry >= now {
+			pruned[key] = expiry
+		}
+	}
+	body, err := json.Marshal(pruned)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dataDir, ".revoked-sessions.tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(body); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, revokedSessionsPath(dataDir)); err != nil {
+		return err
+	}
+	if dir, err := os.Open(dataDir); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
+	return nil
 }

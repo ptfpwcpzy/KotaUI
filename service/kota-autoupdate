@@ -5,9 +5,12 @@
 # 在 runtime.env 里写 KOTAUI_AUTO_UPDATE=0 可关闭自动更新（规则集拉取同开关）。
 set -u
 
-DATA_DIR="${KOTAUI_DATA_DIR:-/var/lib/kotaui}"
-KOTA_BIN="${KOTAUI_KOTA_BIN:-/usr/local/bin/kota}"
-UPDATE_RUN="${KOTAUI_UPDATE_RUN:-/usr/local/lib/kotaui/kotaui-update-run}"
+# 安装路径固定，不提供自定义入口；环境里残留的旧路径变量一律忽略。
+DATA_DIR=/var/lib/kotaui
+KOTA_BIN=/usr/local/bin/kota
+UPDATE_RUN=/usr/local/lib/kotaui/kotaui-update-run
+unset KOTAUI_PREFIX KOTAUI_BIN_DIR KOTAUI_KOTA_BIN KOTAUI_UPDATE_RUN
+KOTAUI_DATA_DIR=$DATA_DIR
 REPO_URL="${KOTAUI_REPO_URL:-https://github.com/ptfpwcpzy/KotaUI.git}"
 export GIT_TERMINAL_PROMPT=0
 COMMIT_FILE="$DATA_DIR/installed.commit"
@@ -73,6 +76,44 @@ if [ "${KOTAUI_AUTO_UPDATE:-1}" = "0" ]; then
   exit 0
 fi
 
+# 校验下载到的 .srs 内容：sing-box 二进制规则集格式为
+# "SRS" 魔数 + 1 字节版本（当前核心支持 1–5）+ zlib 压缩流，
+# 解压后首字节是规则条数（uvarint）。源站返回 HTML/文本、截断、
+# 尾部多垃圾、空规则集都判无效，调用方保留旧文件不替换。
+# python3 是安装依赖，用它完整解压校验（含 Adler32）；没有
+# python3 时退化为魔数+版本+zlib 头校验，至少挡住 HTML/文本。
+valid_srs() {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$1" <<'PYEOF'
+import sys, zlib
+try:
+    with open(sys.argv[1], "rb") as f:
+        data = f.read()
+except OSError:
+    sys.exit(1)
+if len(data) < 6 or data[:3] != b"SRS" or not 1 <= data[3] <= 5:
+    sys.exit(1)
+d = zlib.decompressobj()
+try:
+    out = d.decompress(data[4:], 268435456)
+except zlib.error:
+    sys.exit(1)
+# 截断（未到流尾）、尾部垃圾、解压超上限、空规则集都无效。
+if not d.eof or d.unused_data or d.unconsumed_tail or not out or out[0] == 0:
+    sys.exit(1)
+PYEOF
+    return $?
+  fi
+  vs_head=$(od -An -tu1 -N6 "$1" 2>/dev/null)
+  # shellcheck disable=SC2086
+  set -- $vs_head
+  [ "${1:-}" = 83 ] && [ "${2:-}" = 82 ] && [ "${3:-}" = 83 ] || return 1
+  case "${4:-}" in 1|2|3|4|5) ;; *) return 1;; esac
+  # zlib 头：CMF 低 4 位为 8（deflate），且 (CMF*256+FLG) % 31 == 0。
+  [ -n "${5:-}" ] && [ -n "${6:-}" ] || return 1
+  [ $(( $5 % 16 )) -eq 8 ] && [ $(( ($5 * 256 + $6) % 31 )) -eq 0 ]
+}
+
 # 分类第三方规则集（中转分类与指定网站走 IPv6 共用）：每 7 天静默拉取一次，
 # 与面板每日自动更新检查同一开关，但拉取节奏单独节流（.last-fetch 时间戳）。
 # 首次、时间戳缺失/损坏/在未来、或任一规则集文件缺失时立即拉；全部下载
@@ -112,11 +153,12 @@ update_relay_rule_sets() {
       log '规则集更新跳过：系统里没有 curl 或 wget。'
       return 0
     fi
-    # 下载到空文件（源站异常/被劫持返回空响应）绝不替换旧规则集。
-    if [ ! -s "$tmp" ]; then
+    # 内容校验不过（源站异常/被劫持返回 HTML、文本、截断数据）
+    # 绝不替换旧规则集，也不更新 .last-fetch，下次检查重试。
+    if ! valid_srs "$tmp"; then
       rm -f "$tmp"
       failed=1
-      log "规则集 geosite-$name 下载为空，保留旧文件。"
+      log "规则集 geosite-$name 下载内容校验失败，保留旧文件。"
       continue
     fi
     if [ ! -f "$file" ] || ! cmp -s "$tmp" "$file"; then
@@ -150,7 +192,10 @@ update_relay_rule_sets() {
 # 注意：exec 的重定向会永久生效，2>/dev/null 必须放在花括号外面，
 # 否则整个脚本的标准错误都会被吞掉（之前失败原因就是这么没的）。
 lock_held=0
-if command -v flock >/dev/null 2>&1 && { exec 9>"$DATA_DIR/update.lock"; } 2>/dev/null; then
+if ! command -v flock >/dev/null 2>&1; then
+  # 锁失效不能静默：写进日志，kota 更新时会尝试补装 flock。
+  log '警告：未找到 flock，更新互斥锁未生效，请安装 flock（Alpine）或 util-linux（Debian/Ubuntu）。'
+elif { exec 9>"$DATA_DIR/update.lock"; } 2>/dev/null; then
   if ! flock -n 9 2>/dev/null; then
     log '已有更新任务在运行，跳过本次检查。'
     exit 0
@@ -202,7 +247,7 @@ fi
 log "发现新提交：已安装 ${installed:-（无记录）}，仓库最新 $remote，开始自动更新。"
 if [ -x "$UPDATE_RUN" ]; then
   # 走独立更新服务脚本：进度会写进面板的更新状态和更新日志
-  KOTAUI_DATA_DIR="$DATA_DIR" KOTAUI_KOTA_BIN="$KOTA_BIN" "$UPDATE_RUN" >> "$LOG_FILE" 2>&1
+  "$UPDATE_RUN" >> "$LOG_FILE" 2>&1
   rc=$?
 else
   "$KOTA_BIN" update --yes >> "$LOG_FILE" 2>&1

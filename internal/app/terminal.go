@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"strings"
 	"time"
 
@@ -250,6 +251,7 @@ func (a *App) terminal(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// Websocket -> shell.
+	tracker := &terminalLineTracker{}
 	for {
 		mt, msg, err := conn.ReadMessage()
 		if err != nil {
@@ -257,7 +259,31 @@ func (a *App) terminal(w http.ResponseWriter, r *http.Request) {
 		}
 		switch mt {
 		case websocket.TextMessage:
-			if _, err := ptmx.Write(msg); err != nil {
+			// 逐字跟踪输入行：kota 更新/卸载等会停掉面板本身的
+			// 命令在回车前拦截（不转发原回车，改发 Ctrl-U 清行
+			// 后提交空行），提示去 SSH 执行，避免半途失败。
+			// 不用 Ctrl-C：shell 刚启动还没装信号处理时会被杀掉。
+			var forward []byte
+			flush := func() bool {
+				if len(forward) == 0 {
+					return true
+				}
+				_, err := ptmx.Write(forward)
+				forward = nil
+				return err == nil
+			}
+			for _, r := range string(msg) {
+				if tracker.feed(r) == terminalEnterBlocked {
+					forward = append(forward, 0x15, '\r')
+					if !flush() {
+						return
+					}
+					send(terminalMessage{messageType: websocket.BinaryMessage, data: []byte("\r\n[面板终端已拦截：kota 更新/卸载会停掉面板，请通过 SSH 执行]\r\n")})
+					continue
+				}
+				forward = append(forward, []byte(string(r))...)
+			}
+			if !flush() {
 				return
 			}
 		case websocket.BinaryMessage:
@@ -267,4 +293,249 @@ func (a *App) terminal(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// ---- 面板终端命令拦截 ----
+// 只做输入行匹配：能挡住直接敲 kota / kota update / 停面板服务这类
+// 会把面板终端自己停掉的命令；别名、脚本、补全绕过不在拦截范围，
+// 这是防误操作，不是安全边界（终端本身就是 root shell）。
+
+type terminalEnter int
+
+const (
+	terminalEnterNone terminalEnter = iota
+	terminalEnterBlocked
+)
+
+// terminalLineTracker 跟踪当前输入行。光标移动、历史召回等让缓冲
+// 与 shell 实际行对不上的操作把 unknown 置位，该行放行不误拦。
+type terminalLineTracker struct {
+	buf     []rune
+	unknown bool
+	escape  int // 0 无，1 已见 ESC，2 CSI 序列中
+}
+
+func (t *terminalLineTracker) reset() {
+	t.buf = t.buf[:0]
+	t.unknown = false
+	t.escape = 0
+}
+
+func (t *terminalLineTracker) feed(r rune) terminalEnter {
+	if t.escape == 1 {
+		if r == '[' {
+			t.escape = 2
+		} else {
+			t.escape = 0
+			t.unknown = true
+		}
+		return terminalEnterNone
+	}
+	if t.escape == 2 {
+		if r >= 0x40 && r <= 0x7e {
+			t.escape = 0
+		}
+		t.unknown = true
+		return terminalEnterNone
+	}
+	switch r {
+	case '\r', '\n':
+		blocked := !t.unknown && terminalLineBlocked(string(t.buf))
+		t.reset()
+		if blocked {
+			return terminalEnterBlocked
+		}
+	case 0x1b:
+		t.escape = 1
+	case 0x03, 0x15: // Ctrl-C / Ctrl-U：整行取消
+		t.reset()
+	case 0x7f, 0x08: // 退格
+		if len(t.buf) > 0 {
+			t.buf = t.buf[:len(t.buf)-1]
+		}
+	case 0x17: // Ctrl-W：删一个词
+		for len(t.buf) > 0 && t.buf[len(t.buf)-1] == ' ' {
+			t.buf = t.buf[:len(t.buf)-1]
+		}
+		for len(t.buf) > 0 && t.buf[len(t.buf)-1] != ' ' {
+			t.buf = t.buf[:len(t.buf)-1]
+		}
+	case '\t': // 补全：按空格记，已敲出的命令名仍可匹配
+		t.appendRune(' ')
+	case 0x01, 0x05, 0x0b: // Ctrl-A/E/K：光标位置不明
+		t.unknown = true
+	default:
+		if r >= 0x20 {
+			t.appendRune(r)
+		}
+	}
+	return terminalEnterNone
+}
+
+func (t *terminalLineTracker) appendRune(r rune) {
+	if len(t.buf) < 8192 {
+		t.buf = append(t.buf, r)
+	}
+}
+
+// terminalLineBlocked 判断一行命令是否会停掉/更新面板本身。
+func terminalLineBlocked(line string) bool {
+	for _, segment := range splitShellSegments(line) {
+		if shellSegmentBlocked(shellTokens(segment)) {
+			return true
+		}
+	}
+	return false
+}
+
+// splitShellSegments 按 ; & | ( ) ` 切分，尊重引号与转义。
+func splitShellSegments(line string) []string {
+	segments := []string{}
+	var current strings.Builder
+	var quote rune
+	escaped := false
+	for _, r := range line {
+		if escaped {
+			current.WriteRune(r)
+			escaped = false
+			continue
+		}
+		if r == '\\' && quote != '\'' {
+			escaped = true
+			current.WriteRune(r)
+			continue
+		}
+		if quote != 0 {
+			current.WriteRune(r)
+			if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch r {
+		case '\'', '"':
+			quote = r
+			current.WriteRune(r)
+		case ';', '&', '|', '(', ')', '`', '\n':
+			segments = append(segments, current.String())
+			current.Reset()
+		default:
+			current.WriteRune(r)
+		}
+	}
+	return append(segments, current.String())
+}
+
+// shellTokens 按空白分词并去掉引号。
+func shellTokens(segment string) []string {
+	tokens := []string{}
+	var current strings.Builder
+	var quote rune
+	escaped := false
+	started := false
+	flush := func() {
+		if started {
+			tokens = append(tokens, current.String())
+			current.Reset()
+			started = false
+		}
+	}
+	for _, r := range segment {
+		if escaped {
+			current.WriteRune(r)
+			started = true
+			escaped = false
+			continue
+		}
+		if r == '\\' && quote != '\'' {
+			escaped = true
+			started = true
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			} else {
+				current.WriteRune(r)
+			}
+			started = true
+			continue
+		}
+		switch r {
+		case '\'', '"':
+			quote = r
+			started = true
+		case ' ', '\t':
+			flush()
+		default:
+			current.WriteRune(r)
+			started = true
+		}
+	}
+	flush()
+	return tokens
+}
+
+func shellSegmentBlocked(tokens []string) bool {
+	// 跳过 sudo/env/command 等前缀与 VAR=value 赋值。
+	for len(tokens) > 0 {
+		base := path.Base(tokens[0])
+		if strings.Contains(tokens[0], "=") && !strings.Contains(tokens[0], "/") {
+			tokens = tokens[1:]
+			continue
+		}
+		switch base {
+		case "sudo", "env", "command", "exec", "nohup", "time", "nice", "xargs":
+			tokens = tokens[1:]
+			for len(tokens) > 0 && strings.HasPrefix(tokens[0], "-") {
+				tokens = tokens[1:]
+			}
+			continue
+		}
+		break
+	}
+	if len(tokens) == 0 {
+		return false
+	}
+	base := path.Base(tokens[0])
+	switch base {
+	case "kota", "kota-autoupdate", "kotaui-update-run":
+		// kota 无参进菜单也能更新/卸载，整条拦截。
+		return true
+	case "sh", "bash", "zsh", "dash", "ash":
+		for i, token := range tokens[1:] {
+			if token == "-c" && i+2 < len(tokens) && terminalLineBlocked(tokens[i+2]) {
+				return true
+			}
+			switch path.Base(token) {
+			case "kota", "kota-autoupdate", "kotaui-update-run":
+				return true
+			}
+		}
+	case "systemctl":
+		action, unit := "", false
+		for _, token := range tokens[1:] {
+			switch strings.TrimSuffix(token, ".service") {
+			case "kotaui", "kota-update":
+				unit = true
+			case "restart", "stop", "try-restart", "reload-or-restart", "kill":
+				action = token
+			}
+		}
+		return unit && action != ""
+	case "rc-service", "service":
+		if len(tokens) >= 3 && strings.TrimSuffix(tokens[1], ".service") == "kotaui" {
+			switch tokens[2] {
+			case "restart", "stop":
+				return true
+			}
+		}
+	case "killall", "pkill":
+		for _, token := range tokens[1:] {
+			if token == "kotaui" {
+				return true
+			}
+		}
+	}
+	return false
 }

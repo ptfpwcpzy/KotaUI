@@ -4,6 +4,9 @@ runtime_env=/var/lib/kotaui/runtime.env
 [ -r /etc/conf.d/kotaui ] && . /etc/conf.d/kotaui
 runtime_env=${KOTAUI_RUNTIME_ENV:-$runtime_env}
 [ -r "$runtime_env" ] && set -a && . "$runtime_env" && set +a
+# 旧 runtime.env 里的路径变量不能带偏核心：导出值归一化到固定路径。
+KOTAUI_DATA_DIR=/var/lib/kotaui
+unset KOTAUI_PREFIX KOTAUI_BIN_DIR
 command="${KOTAUI_SINGBOX_BIN:-/usr/local/bin/sing-box}"
 command_args="run -c ${KOTAUI_SINGBOX_CONFIG:-/var/lib/kotaui/sing-box/config.json}"
 # 核心不需要管理员密码/哈希，不导出给它。

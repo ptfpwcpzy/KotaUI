@@ -463,7 +463,7 @@ func hasSystemd() bool {
 func (a *App) state(w http.ResponseWriter, _ *http.Request) {
 	a.resetMonth()
 	a.syncTraffic()
-	writeJSON(w, http.StatusOK, a.store.Snapshot())
+	writeJSON(w, http.StatusOK, toPublicState(a.store.Snapshot()))
 }
 
 func (a *App) dashboard(w http.ResponseWriter, _ *http.Request) {

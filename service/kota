@@ -16,9 +16,11 @@ prepare_go_cache() {
   install -d -m 700 "$HOME/go/pkg/mod" "$HOME/.cache/go-build"
 }
 
-DATA_DIR=${KOTAUI_DATA_DIR:-/var/lib/kotaui}
-PREFIX=${KOTAUI_PREFIX:-/opt/kotaui}
-BIN_DIR=${KOTAUI_BIN_DIR:-/usr/local/bin}
+# 安装路径固定，不提供自定义入口；环境和旧 runtime.env 里的旧
+# 路径变量一律忽略（source 后还会归一化导出值，不带偏子进程）。
+DATA_DIR=/var/lib/kotaui
+PREFIX=/opt/kotaui
+BIN_DIR=/usr/local/bin
 GO_BIN=${KOTAUI_GO_BIN:-go}
 RUNTIME_ENV="$DATA_DIR/runtime.env"
 export GIT_TERMINAL_PROMPT=0
@@ -33,6 +35,11 @@ _kota_runtime_env=$RUNTIME_ENV; _kota_go_bin=$GO_BIN
 set -a; set +u; . "$RUNTIME_ENV"; set -u; set +a
 DATA_DIR=$_kota_data_dir; PREFIX=$_kota_prefix; BIN_DIR=$_kota_bin_dir
 RUNTIME_ENV=$_kota_runtime_env
+# 旧 runtime.env 里的路径变量不能带偏子进程（续签/更新/面板）：
+# 导出值统一归一化到固定路径。
+KOTAUI_DATA_DIR=$DATA_DIR
+KOTAUI_RUNTIME_ENV=$RUNTIME_ENV
+unset KOTAUI_PREFIX KOTAUI_BIN_DIR
 GO_BIN=${KOTAUI_GO_BIN:-$_kota_go_bin}
 unset _kota_data_dir _kota_prefix _kota_bin_dir _kota_runtime_env _kota_go_bin
 # 管理员密码/哈希只记是否已设置，不留在环境里导出给 git、编译器、
@@ -156,9 +163,6 @@ update_status(){ [ "${KOTAUI_PANEL_UPDATE:-}" = 1 ] || return 0; install -d -m 7
 # 单引号转义一个值，写进 runtime.env / conf.d 时用（shell 和面板解析器都认）。
 sq(){ printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
-# rm -rf 前的路径守卫：空、/、.、.. 一律拒绝。
-path_guard_ok(){ case "$1" in ''|/|.|..) return 1;; *) return 0;; esac; }
-
 # 原子替换一个文件：先装到同目录临时文件再 mv。更新时目标脚本
 # 可能正在运行（kota 自己、periodic 里的 autoupdate 副本），直接
 # install 在部分 BusyBox 构建上截断原文件，运行中的 shell 会读到
@@ -193,7 +197,11 @@ update_lock_held=0
 # 花括号包住让 2>/dev/null 只作用于这一组。
 acquire_update_lock(){
   update_lock_held=0
-  command -v flock >/dev/null 2>&1 || return 0
+  if ! command -v flock >/dev/null 2>&1; then
+    # 锁失效不能静默：明确警告，更新时 ensure_flock 会尝试补装。
+    printf '%s\n' '警告：未找到 flock，更新互斥锁未生效，请安装 flock（Alpine）或 util-linux（Debian/Ubuntu）。' >&2
+    return 0
+  fi
   { exec 9>"$DATA_DIR/update.lock"; } 2>/dev/null || return 0
   if ! flock -n 9 2>/dev/null; then
     { exec 9>&-; } 2>/dev/null || true
@@ -204,6 +212,28 @@ acquire_update_lock(){
 }
 release_update_lock(){
   if [ "$update_lock_held" = 1 ]; then { exec 9>&-; } 2>/dev/null || true; update_lock_held=0; fi
+}
+
+# 已部署机器可能没装 flock（旧版安装依赖里没有）：更新时尝试补装，
+# 装上后后续更新/续签的互斥锁才真正生效。补装失败只警告不挡更新
+# 本身，但绝不静默——警告会进更新日志/终端。
+ensure_flock(){
+  command -v flock >/dev/null 2>&1 && return 0
+  printf '%s\n' '未找到 flock，正在尝试补装（更新/续签互斥锁依赖）…'
+  _ef_id=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d '"')
+  case "$_ef_id" in
+    alpine) run_timeout 300 apk add --no-cache flock >/dev/null 2>&1 || true;;
+    debian|ubuntu)
+      run_timeout 300 apt-get update -qq >/dev/null 2>&1 || true
+      run_timeout 300 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq util-linux >/dev/null 2>&1 || true
+      ;;
+  esac
+  if command -v flock >/dev/null 2>&1; then
+    printf '%s\n' 'flock 已补装，互斥锁恢复生效。'
+  else
+    printf '%s\n' '警告：flock 补装失败，互斥锁仍未生效，请手动安装 flock（Alpine）或 util-linux（Debian/Ubuntu）。' >&2
+  fi
+  return 0
 }
 
 # 带超时的命令执行：有 timeout 命令就用它；没有（部分 BusyBox 构建）
@@ -287,7 +317,6 @@ ensure_go_toolchain(){
   command -v curl >/dev/null 2>&1 || { printf '%s\n' '未找到 curl，无法下载 Go 工具链。' >&2; return 1; }
   command -v sha256sum >/dev/null 2>&1 || { printf '%s\n' '未找到 sha256sum，无法校验 Go 工具链。' >&2; return 1; }
   command -v tar >/dev/null 2>&1 || { printf '%s\n' '未找到 tar，无法解压 Go 工具链。' >&2; return 1; }
-  path_guard_ok "$PREFIX" || { printf 'PREFIX 路径不安全：%s\n' "$PREFIX" >&2; return 1; }
   update_status running '系统 Go 版本不足，正在准备兼容工具链…'
   archive=$(mktemp) || return 1
   installed=0
@@ -868,6 +897,8 @@ do_update(){
   # 不能只在替换阶段才挂。长命令走 run_tracked 后台+wait，信号能立刻响应。
   update_in_progress=1
   update_replaced=0
+  # 旧安装可能缺 flock：更新顺手补装，失败只警告（见 ensure_flock）。
+  ensure_flock || true
   trap 'update_fail_cleanup' EXIT
   trap 'update_signal_cleanup INT' INT
   trap 'update_signal_cleanup TERM' TERM
@@ -966,8 +997,17 @@ do_update(){
   rm -f "$PREFIX/share/kotaui/patches/"*.patch
   install -m 644 "$source/service/patches/"*.patch "$PREFIX/share/kotaui/patches/"
   install_file 755 "$source/service/kotaui-wait-singbox-config" /usr/local/lib/kotaui/kotaui-wait-singbox-config
-  # runtime.env 两行原子重写（单引号转义、去重复键、600 权限），
+  # runtime.env 逐行原子重写（单引号转义、去重复键、600 权限），
   # 不用 sed -i / 追加，避免权限窗口和末尾无换行拼坏最后一行。
+  # 旧安装可能在 runtime.env 里留了自定义路径变量，一并改回固定
+  # 路径，面板和脚本读到的都是同一套。
+  rewrite_runtime_var "$RUNTIME_ENV" KOTAUI_DATA_DIR "$DATA_DIR"
+  if grep -qE '^[[:space:]]*KOTAUI_PREFIX=' "$RUNTIME_ENV" 2>/dev/null; then
+    rewrite_runtime_var "$RUNTIME_ENV" KOTAUI_PREFIX "$PREFIX"
+  fi
+  if grep -qE '^[[:space:]]*KOTAUI_BIN_DIR=' "$RUNTIME_ENV" 2>/dev/null; then
+    rewrite_runtime_var "$RUNTIME_ENV" KOTAUI_BIN_DIR "$BIN_DIR"
+  fi
   rewrite_runtime_var "$RUNTIME_ENV" KOTAUI_SINGBOX_BIN "$PREFIX/sing-box-v2ray"
   rewrite_runtime_var "$RUNTIME_ENV" KOTAUI_GO_BIN "$GO_BIN"
   update_status running '正在重启面板与 sing-box 核心…'
@@ -1048,12 +1088,6 @@ remove_kotaui_certificate(){
 }
 
 uninstall(){
-  # rm -rf 目标路径守卫：PREFIX/DATA_DIR/BIN_DIR 为空或 / 时拒绝卸载。
-  if ! path_guard_ok "$PREFIX" || ! path_guard_ok "$DATA_DIR" || ! path_guard_ok "$BIN_DIR"; then
-    printf '安装路径配置不安全（PREFIX=%s DATA_DIR=%s BIN_DIR=%s），拒绝卸载。\n' "$PREFIX" "$DATA_DIR" "$BIN_DIR" >&2
-    pause
-    return 1
-  fi
   clear_screen
   cat <<'EOF'
 将停止服务并删除 KotaUI 面板、数据、sing-box 配置、定时任务和 KotaUI 专用证书。
@@ -1115,11 +1149,6 @@ menu(){
     esac
   done
 }
-
-if ! path_guard_ok "$PREFIX" || ! path_guard_ok "$DATA_DIR" || ! path_guard_ok "$BIN_DIR"; then
-  printf 'KotaUI 路径配置不安全（PREFIX=%s DATA_DIR=%s BIN_DIR=%s），拒绝运行。\n' "$PREFIX" "$DATA_DIR" "$BIN_DIR" >&2
-  exit 1
-fi
 
 case "${1:-}" in
   check) health;;            # 安装器内部：等待服务就绪

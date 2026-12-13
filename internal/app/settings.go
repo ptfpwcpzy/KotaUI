@@ -16,7 +16,7 @@ import (
 
 func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
-		writeJSON(w, http.StatusOK, a.store.Snapshot().Settings)
+		writeJSON(w, http.StatusOK, toPublicSettings(a.store.Snapshot().Settings))
 		return
 	}
 	if r.Method != http.MethodPut {
@@ -74,13 +74,13 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	candidatesChanged := incoming.RealityCandidates != nil && !reflect.DeepEqual(incoming.RealityCandidates, current.RealityCandidates)
 	blockedDomainsChanged := incoming.BlockedDomains != nil && !reflect.DeepEqual(incoming.BlockedDomains, current.BlockedDomains)
 	blockBitTorrentChanged := incoming.BlockBitTorrent != nil && *incoming.BlockBitTorrent != current.BlockBitTorrent
-	relayChanged := incoming.Relay != nil && !reflect.DeepEqual(*incoming.Relay, current.Relay)
+	relayChanged := incoming.Relay != nil && !reflect.DeepEqual(normalizeRelayCurrent(*incoming.Relay), normalizeRelayCurrent(current.Relay))
 	ipv6Changed := incoming.IPv6 != nil && !reflect.DeepEqual(*incoming.IPv6, normalizeIPv6Current(current.IPv6))
 	siteDetailChanged := incoming.SiteDetailEnabled != nil && *incoming.SiteDetailEnabled != current.SiteDetailEnabled
 	requiresCoreApply := outboundChanged || blockedDomainsChanged || blockBitTorrentChanged || relayChanged || ipv6Changed
 	if !requiresCoreApply {
 		if !candidatesChanged && !dashboardChanged && !siteDetailChanged {
-			writeJSON(w, http.StatusOK, map[string]any{"settings": current, "applied": true, "message": "设置没有变化，当前配置已生效。"})
+			writeJSON(w, http.StatusOK, map[string]any{"settings": toPublicSettings(current), "applied": true, "message": "设置没有变化，当前配置已生效。"})
 			return
 		}
 		if a.updateIsRunning() || a.settingsApplyInProgress() {
@@ -107,7 +107,7 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		if candidatesChanged {
 			message = "设置已保存，不需要重启 sing-box 核心。"
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"settings": a.store.Snapshot().Settings, "applied": true, "message": message})
+		writeJSON(w, http.StatusOK, map[string]any{"settings": toPublicSettings(a.store.Snapshot().Settings), "applied": true, "message": message})
 		return
 	}
 	err := a.startSettingsApply(func(s *config.State) error {
@@ -146,7 +146,7 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	settings := a.store.Snapshot().Settings
+	settings := toPublicSettings(a.store.Snapshot().Settings)
 	writeJSON(w, http.StatusAccepted, map[string]any{"settings": settings, "applied": false, "message": "访问控制设置已保存，正在重启 sing-box 核心并检查恢复。"})
 }
 
@@ -314,6 +314,15 @@ func normalizeIPv6Current(current config.IPv6Settings) config.IPv6Settings {
 	return current
 }
 
+// normalizeRelayCurrent 把 nil 分类归一成空切片供变更比对，免得
+// 旧 state 每次保存都被误判为中转变更、平白重启核心。
+func normalizeRelayCurrent(relay config.RelaySettings) config.RelaySettings {
+	if relay.Categories == nil {
+		relay.Categories = []string{}
+	}
+	return relay
+}
+
 // normalizeRelay 校验中转配置：关闭时保留已存配置（只关开关，不清字段，
 // 重新开启不用重填）；落地机首次开启时随机生成端口和账号并固定下来，
 // 关了再开凭据不变。
@@ -341,13 +350,27 @@ func (a *App) normalizeRelay(incoming config.RelaySettings) (config.RelaySetting
 	default:
 		return config.RelaySettings{}, errors.New("中转流量模式无效")
 	}
+	// 启用中转且指定分类时与 IPv6 同口径：未知分类直接报错，
+	// 不能静默过滤后变成“以为在中转、实际没中转”。
 	categories := make([]string, 0, len(relay.Categories))
+	seen := make(map[string]bool, len(relay.Categories))
 	for _, id := range relay.Categories {
-		if proxy.RelayCategoryKnown(id) {
-			categories = append(categories, id)
+		if !proxy.RelayCategoryKnown(id) {
+			if relay.Mode == "categories" {
+				return config.RelaySettings{}, fmt.Errorf("中转分类无效：%s", id)
+			}
+			continue
 		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		categories = append(categories, id)
 	}
 	relay.Categories = categories
+	if relay.Role == "transit" && relay.Mode == "categories" && len(categories) == 0 {
+		return config.RelaySettings{}, errors.New("中转指定分类模式至少选择一个分类")
+	}
 	if relay.Role == "transit" {
 		host, err := normalizeRelayHost(relay.Host)
 		if err != nil {
@@ -356,6 +379,10 @@ func (a *App) normalizeRelay(incoming config.RelaySettings) (config.RelaySetting
 		relay.Host = host
 		if relay.Port < 1 || relay.Port > 65535 {
 			return config.RelaySettings{}, errors.New("中转端口无效")
+		}
+		// 密码不下发到页面，密码框留空表示不变：保留已存的中转密码。
+		if relay.Password == "" && previous.Role == "transit" {
+			relay.Password = previous.Password
 		}
 		if relay.Username == "" || relay.Password == "" {
 			return config.RelaySettings{}, errors.New("中转机需要填写落地机账号和密码")

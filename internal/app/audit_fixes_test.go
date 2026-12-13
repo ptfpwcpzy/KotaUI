@@ -36,8 +36,10 @@ func TestInboundPatchPreservesUnsetFields(t *testing.T) {
 	}
 	var ss config.Inbound
 	_ = json.Unmarshal(w.Body.Bytes(), &ss)
-	if ss.ServerPassword == "" {
-		t.Fatal("ss server password must be generated")
+	// 服务端密钥后端生成保存，响应不下发。
+	ss.ServerPassword = a.store.Snapshot().Inbounds[0].ServerPassword
+	if ss.ServerPassword == "" || strings.Contains(w.Body.String(), ss.ServerPassword) {
+		t.Fatal("ss server password must be generated and hidden from response")
 	}
 	w = request(t, h, http.MethodPatch, "/api/inbounds/"+ss.ID, map[string]any{
 		"name": "ss-renamed", "type": "shadowsocks2022", "port": 24444,

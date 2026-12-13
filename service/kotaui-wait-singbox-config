@@ -14,6 +14,10 @@ _ws_runtime_env=$runtime_env; _ws_timeout=$timeout
 set -a; set +u; . "$runtime_env"; set -u; set +a
 runtime_env=$_ws_runtime_env; timeout=$_ws_timeout
 unset _ws_runtime_env _ws_timeout
+# 旧 runtime.env 里的路径变量不能带偏子进程：导出值归一化到固定路径。
+KOTAUI_DATA_DIR=/var/lib/kotaui
+KOTAUI_RUNTIME_ENV=$runtime_env
+unset KOTAUI_PREFIX KOTAUI_BIN_DIR
 # 管理员密码/哈希不传给核心进程。
 unset KOTAUI_ADMIN_PASSWORD KOTAUI_ADMIN_PASSWORD_HASH
 

@@ -11,8 +11,13 @@ RUNTIME_ENV=$_cr_runtime_env; unset _cr_runtime_env
 # 管理员密码/哈希不导出给 certbot 及其 deploy hook 子进程。
 unset KOTAUI_ADMIN_PASSWORD KOTAUI_ADMIN_PASSWORD_HASH
 CERTBOT_BIN=${KOTAUI_CERTBOT_BIN:-certbot}
-DATA_DIR=${KOTAUI_DATA_DIR:-/var/lib/kotaui}
-PREFIX=${KOTAUI_PREFIX:-/opt/kotaui}
+# 安装路径固定，不提供自定义入口：旧 runtime.env 里的路径变量
+# 一律忽略，导出值归一化，不带偏 certbot 的 deploy hook 子进程。
+DATA_DIR=/var/lib/kotaui
+PREFIX=/opt/kotaui
+KOTAUI_DATA_DIR=$DATA_DIR
+KOTAUI_RUNTIME_ENV=$RUNTIME_ENV
+unset KOTAUI_PREFIX KOTAUI_BIN_DIR
 
 reload_services() {
   if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
@@ -99,26 +104,10 @@ record_certbot_bin() {
   rewrite_runtime_var "$RUNTIME_ENV" KOTAUI_CERTBOT_BIN "$CERTBOT_BIN" || true
 }
 
-# IP 证书续签自愈：旧安装 runtime.env 里记的是系统旧 certbot（不支持
-# --ip-address），或 venv 被删/失效时重建 venv 装新版 certbot 并回写
-# 路径，主人不用手动处理。域名证书不走这里。
-# 新 venv 放程序目录：续签在面板沙箱外以 root 运行它，放数据目录
-# 面板进程能篡改。旧安装数据目录里已有的 venv 还能用就继续用，
-# 不为迁移位置冒续签失败的风险。
-ensure_ip_certbot() {
-  if certbot_supports_ip "$CERTBOT_BIN"; then return 0; fi
+# 在程序目录重建专用 Certbot venv。失败清掉半成品并返回非零，
+# 调用方决定回落旧 venv 还是报错，绝不先删旧的再赌新的能装好。
+build_ip_certbot_venv() {
   venv="$PREFIX/certbot-venv"
-  if certbot_supports_ip "$venv/bin/certbot"; then
-    CERTBOT_BIN="$venv/bin/certbot"
-    record_certbot_bin
-    return 0
-  fi
-  if certbot_supports_ip "$DATA_DIR/certbot-venv/bin/certbot"; then
-    CERTBOT_BIN="$DATA_DIR/certbot-venv/bin/certbot"
-    record_certbot_bin
-    return 0
-  fi
-  printf '当前 Certbot 不支持 IP 证书，正在程序目录重建专用 Certbot…\n'
   case "$venv" in
     */certbot-venv) rm -rf "$venv" || return 1 ;;
     *) printf 'Certbot 运行环境路径不安全：%s\n' "$venv" >&2; return 1 ;;
@@ -126,17 +115,75 @@ ensure_ip_certbot() {
   install -d -m 755 "$PREFIX" || { printf '无法创建程序目录：%s\n' "$PREFIX" >&2; return 1; }
   if ! run_timeout 300 python3 -m venv "$venv"; then
     printf '无法创建 Certbot 运行环境，请确认 python3 与 venv 组件已安装。\n' >&2
+    case "$venv" in */certbot-venv) rm -rf "$venv" 2>/dev/null || true;; esac
     return 1
   fi
   if ! run_timeout 600 "$venv/bin/pip" install --quiet --upgrade 'certbot>=5.4'; then
     printf '无法安装支持 IP 证书的 Certbot，请检查网络后重试续签。\n' >&2
+    case "$venv" in */certbot-venv) rm -rf "$venv" 2>/dev/null || true;; esac
     return 1
   fi
+  if ! certbot_supports_ip "$venv/bin/certbot"; then
+    printf '新版 Certbot 未提供 IP 证书功能。\n' >&2
+    case "$venv" in */certbot-venv) rm -rf "$venv" 2>/dev/null || true;; esac
+    return 1
+  fi
+}
+
+# 清理旧版放在数据目录的 venv（面板可写）。只在新位置已确认可用
+# 后调用；删不掉只警告，不挡续签。
+cleanup_old_certbot_venv() {
+  old_venv="$DATA_DIR/certbot-venv"
+  [ -e "$old_venv" ] || [ -L "$old_venv" ] || return 0
+  if ! rm -rf "$old_venv" 2>/dev/null; then
+    printf '警告：旧 Certbot 运行环境清理失败：%s\n' "$old_venv" >&2
+  fi
+}
+
+# IP 证书续签自愈：旧安装 runtime.env 里记的是系统旧 certbot（不支持
+# --ip-address），或 venv 被删/失效时重建 venv 装新版 certbot 并回写
+# 路径，主人不用手动处理。域名证书不走这里。
+# venv 放程序目录：续签在面板沙箱外以 root 运行它，放数据目录
+# 面板进程能篡改。旧安装数据目录里的 venv 发现后迁移（重建）到
+# 程序目录、回写 runtime.env 并清理旧位置；迁移失败时回落旧 venv
+# 继续续签（下次再试），不能让续签链因为迁移断掉。
+ensure_ip_certbot() {
+  venv="$PREFIX/certbot-venv"
+  old_venv="$DATA_DIR/certbot-venv"
+  # 程序目录 venv 已可用：直接用，并清掉旧数据目录 venv。
+  if certbot_supports_ip "$venv/bin/certbot"; then
+    CERTBOT_BIN="$venv/bin/certbot"
+    record_certbot_bin
+    cleanup_old_certbot_venv
+    return 0
+  fi
+  if [ -e "$old_venv" ] || [ -L "$old_venv" ]; then
+    printf '正在把专用 Certbot 从数据目录迁移到程序目录…\n'
+    if build_ip_certbot_venv; then
+      CERTBOT_BIN="$venv/bin/certbot"
+      record_certbot_bin
+      cleanup_old_certbot_venv
+      printf '专用 Certbot 已迁移到程序目录：%s\n' "$CERTBOT_BIN"
+      return 0
+    fi
+    # 迁移失败：旧 venv 还能用就回落它续签，下次检查再试迁移。
+    if certbot_supports_ip "$old_venv/bin/certbot"; then
+      printf '警告：专用 Certbot 迁移失败，本次先用旧运行环境续签，下次自动重试。\n' >&2
+      CERTBOT_BIN="$old_venv/bin/certbot"
+      record_certbot_bin
+      return 0
+    fi
+    if certbot_supports_ip "$CERTBOT_BIN"; then
+      printf '警告：专用 Certbot 迁移失败，本次先用系统 Certbot 续签。\n' >&2
+      return 0
+    fi
+    printf '专用 Certbot 迁移失败且无可用 Certbot，续签取消。\n' >&2
+    return 1
+  fi
+  if certbot_supports_ip "$CERTBOT_BIN"; then return 0; fi
+  printf '当前 Certbot 不支持 IP 证书，正在程序目录重建专用 Certbot…\n'
+  build_ip_certbot_venv || return 1
   CERTBOT_BIN="$venv/bin/certbot"
-  if ! certbot_supports_ip "$CERTBOT_BIN"; then
-    printf '新版 Certbot 未提供 IP 证书功能，续签取消。\n' >&2
-    return 1
-  fi
   record_certbot_bin
   printf '专用 Certbot 已就绪：%s\n' "$CERTBOT_BIN"
 }
@@ -207,7 +254,9 @@ mkdir -p "$DATA_DIR" 2>/dev/null || true
 # 续签互斥：定时、面板手动、菜单、更新后触发可能撞在一起，
 # certbot 自己的锁只会让后到者报错，状态文件还会被后到者覆盖
 # 成失败。后到者直接跳过（先到者在跑同一件事），不写状态。
-if command -v flock >/dev/null 2>&1 && { exec 8>"$DATA_DIR/cert-renew.lock"; } 2>/dev/null; then
+if ! command -v flock >/dev/null 2>&1; then
+  printf '警告：未找到 flock，续签互斥锁未生效，请安装 flock（Alpine）或 util-linux（Debian/Ubuntu）。\n' >&2
+elif { exec 8>"$DATA_DIR/cert-renew.lock"; } 2>/dev/null; then
   if ! flock -n 8 2>/dev/null; then
     printf '已有证书续签检查在运行，本次跳过。\n'
     exit 0

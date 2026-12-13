@@ -19,6 +19,7 @@ func (a *App) startSettingsApply(fn func(*config.State) error) error {
 	a.settingsApplyErr = ""
 	a.settingsApplyMu.Unlock()
 
+	previous := a.store.Snapshot()
 	err := a.commitConfigMutation(fn)
 	if err != nil {
 		a.settingsApplyMu.Lock()
@@ -29,8 +30,14 @@ func (a *App) startSettingsApply(fn func(*config.State) error) error {
 
 	go func() {
 		if err := a.restartManagedSingBox(); err != nil {
+			// 回滚完成前保持 applying，前端轮询到失败时看到的
+			// 已是回滚后的真实状态。
+			message := "sing-box 核心重启失败，已回滚到改动前配置：" + err.Error()
+			if rollbackErr := a.rollbackConfig(previous); rollbackErr != nil {
+				message = "sing-box 核心重启失败（" + err.Error() + "），且回滚未完全成功：" + rollbackErr.Error()
+			}
 			a.settingsApplyMu.Lock()
-			a.settingsApplyErr = "sing-box 核心重启失败：" + err.Error()
+			a.settingsApplyErr = message
 			a.settingsApplyMu.Unlock()
 		}
 		a.settingsApplyMu.Lock()

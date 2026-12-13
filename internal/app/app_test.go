@@ -414,8 +414,13 @@ func TestRealityKeysAreGeneratedAutomatically(t *testing.T) {
 	}
 	var created config.Inbound
 	_ = json.Unmarshal(w.Body.Bytes(), &created)
-	if created.PrivateKey != testRealityPrivateKey || created.PublicKey != testRealityPublicKey || created.ShortID == "" || created.SNI != "www.cloudflare.com" {
-		t.Fatalf("unexpected generated inbound %#v", created)
+	// 密钥在后端生成并保存，但不下发到页面。
+	saved := a.store.Snapshot().Inbounds[0]
+	if saved.PrivateKey != testRealityPrivateKey || saved.PublicKey != testRealityPublicKey || saved.ShortID == "" || saved.SNI != "www.cloudflare.com" {
+		t.Fatalf("unexpected generated inbound %#v", saved)
+	}
+	if created.PrivateKey != "" || created.PublicKey != "" || strings.Contains(w.Body.String(), testRealityPrivateKey) {
+		t.Fatalf("create response must not carry reality keys: %s", w.Body.String())
 	}
 }
 

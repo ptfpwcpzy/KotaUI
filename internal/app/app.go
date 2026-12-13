@@ -31,6 +31,7 @@ type App struct {
 	store               *store.Store
 	key                 []byte
 	mu                  sync.Mutex
+	mutateMu            sync.Mutex // 串行化 mutate 全程（提交+重启+回滚）
 	coreReloadMu        sync.Mutex
 	trafficMu           sync.Mutex
 	lastTrafficSync     time.Time
@@ -58,6 +59,9 @@ type App struct {
 	sniProbe            sniProbeFunc
 	loginMu             sync.Mutex
 	loginFails          map[string]loginAttempt
+	sessionMu           sync.Mutex
+	revokedSessions     map[string]int64 // 失效会话的哈希 -> 原到期时间（unix）
+	restartCore         func() error     // 测试注入用；nil 时走真实核心重启
 }
 
 func New(runtime config.Runtime) (*App, error) {
@@ -119,10 +123,14 @@ func New(runtime config.Runtime) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	revokedSessions, err := loadRevokedSessions(runtime.DataDir)
+	if err != nil {
+		return nil, err
+	}
 	// Keep the monotonic clock reading from time.Now(); converting to UTC strips
 	// it, which would make panel uptime jump when the system wall clock changes.
 	now := time.Now()
-	return &App{runtime: runtime, store: s, key: key, trafficSyncInterval: 15 * time.Second, pings: newPingManager(runtime.DataDir), startedAt: now, sniProbe: probeSNI, loginFails: map[string]loginAttempt{}, shaper: newTrafficShaper()}, nil
+	return &App{runtime: runtime, store: s, key: key, trafficSyncInterval: 15 * time.Second, pings: newPingManager(runtime.DataDir), startedAt: now, sniProbe: probeSNI, loginFails: map[string]loginAttempt{}, revokedSessions: revokedSessions, shaper: newTrafficShaper()}, nil
 }
 
 // validateRuntimePorts 校验面板/订阅/统计/clash 四个端口互不冲突：
@@ -172,6 +180,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("/api/site-traffic", a.auth(a.siteTraffic))
 	mux.HandleFunc("/api/settings", a.auth(a.settings))
 	mux.HandleFunc("/api/settings/apply-status", a.auth(a.settingsApplyStatusHandler))
+	mux.HandleFunc("/api/settings/relay-password", a.auth(a.relayPassword))
 	mux.HandleFunc("/api/reality/test", a.auth(a.sniTest))
 	mux.HandleFunc("/api/reality/test-all", a.auth(a.sniTestAll))
 	mux.HandleFunc("/api/services/", a.auth(a.serviceAction))
