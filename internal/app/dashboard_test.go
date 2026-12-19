@@ -53,3 +53,4 @@ func TestWeekSiteDomainOpensSite(t *testing.T) {
 		t.Errorf("web/index.html: 网站域名不应再带点一下复制")
 	}
 }
+
