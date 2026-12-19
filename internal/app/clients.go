@@ -741,11 +741,11 @@ func validateInbound(v *config.Inbound) error {
 			v.ServerPassword = config.RandomBase64(32)
 		}
 		if !validSS2022Key(v.ServerPassword) {
-			return errors.New("Shadowsocks 2022 服务端密钥必须是 32 字节 Base64")
+			return errors.New("Shadowsocks 服务端密钥必须是 32 字节 Base64")
 		}
 	case "tuic":
 	default:
-		return errors.New("仅支持 REALITY、Hysteria 2、Shadowsocks 2022、TUIC")
+		return errors.New("仅支持 VLESS Reality、Hysteria2、TUIC、Shadowsocks")
 	}
 	return nil
 }

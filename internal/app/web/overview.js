@@ -1,9 +1,8 @@
 /* Network quality dashboard extension. */
 (() => {
-  const originalNav = window.nav;
   const originalDashboard = window.viewDashboard;
   const originalSettings = window.viewSettings;
-  const colors = ['#3671ef', '#12af7f', '#7a61e8', '#d19524', '#de5b65', '#4aa8c4'];
+  const colors = ['#e85d3d', '#2e9e6b', '#3569ee', '#e9a13b', '#765fe8', '#4aa8c4'];
   const networkRefreshInterval = 2 * 60 * 1000;
   const hiddenTargets = new Set();
   let pingData = { targets: [], samples: [] };
@@ -12,10 +11,6 @@
   let networkNextRefreshAt = 0;
   let networkFailureCount = 0;
   let networkRetryTimer = 0;
-
-  const style = document.createElement('style');
-  style.textContent = `.network-quality-card{align-self:start;height:max-content;min-height:0;margin-top:18px;padding-bottom:16px}.network-quality-head{display:block}.network-quality-targets{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,max-content));gap:6px;margin-top:14px}.network-quality-target{display:flex;align-items:center;gap:7px;width:max-content;min-width:180px;height:44px;padding:0 12px;border:1px solid var(--line);border-radius:12px;background:#fbfcfe;color:var(--ink);cursor:pointer;font:inherit;text-align:left;box-shadow:none}.network-quality-target.active{border-color:#8db1f5;background:#edf4ff}.network-quality-target.is-hidden{opacity:.48}.network-quality-target .nq-dot{width:7px;height:7px;flex:0 0 7px;border-radius:50%}.network-quality-target .nq-name{max-width:82px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:700}.network-quality-target .nq-value{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}.network-quality-target .nq-loss{color:var(--muted);font-weight:400}.nq-chart{width:100%;height:380px;display:block;background:transparent;border:0;text-rendering:geometricPrecision}.nq-empty{padding:24px;text-align:center;color:var(--muted)}.nq-target-list{display:grid;gap:8px;margin-top:12px}.nq-target-row{display:grid;grid-template-columns:1fr auto;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;background:#f7f9fd}.nq-target-row small{display:block;color:var(--muted);margin-top:2px}.nq-target-row button{min-height:44px;padding:8px 12px;border-radius:10px;background:#fff0f1;color:var(--danger);font-size:13px}@media(max-width:800px){.network-quality-targets{grid-template-columns:1fr;gap:5px}.network-quality-target{width:100%;min-width:0;padding:0 9px}.network-quality-target .nq-name{max-width:none;flex:1}.nq-chart{height:280px}}.network-quality-host{display:block!important;align-self:center!important;width:100%!important;max-width:1180px!important;margin:18px auto 0!important;padding:0!important;box-sizing:border-box}.network-quality-card{display:block!important;width:100%!important;max-width:none!important;box-sizing:border-box;margin:0!important;padding:20px!important;border-radius:16px!important}.network-quality-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}.network-quality-head .sub{margin:0}.nq-chart{height:360px}@media(max-width:800px){.network-quality-host{display:block!important;width:100%!important;max-width:none;margin-top:12px;padding:0}.network-quality-card{padding:16px 12px!important}.network-quality-head{display:block}.network-quality-head .sub{margin-top:2px}.nq-chart{height:280px}}.route-map-host{display:block!important;width:100%!important;max-width:1180px!important;margin:18px auto 0!important;padding:0!important;box-sizing:border-box}.route-map-card{padding:20px}.route-map-card .sub{color:var(--muted);font-size:13px;margin-top:6px}.route-map-card .sub b{color:var(--ink)}.route-map-card .pathline{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line);font-size:13px}.route-map-card .pathline b{font-weight:700}.route-map-card .pathline .arr{color:var(--muted)}.route-map-card .pathline .ms{font-weight:700;margin-left:2px}.route-map-card .foot2{display:flex;margin-top:12px;color:var(--muted);font-size:13px}.route-map-card .doubt{color:var(--muted);font-size:12px;font-weight:400}.route-map-card .legend{display:flex;gap:12px;align-items:center}.route-map-card .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px}.route-map-card .legend .g{background:#147a50}.route-map-card .legend .o{background:#96650f}.route-map-card .legend .r{background:#b83a45}.route-map-card .tg{color:#147a50}.route-map-card .to{color:#96650f}.route-map-card .tr{color:#b83a45}@media(max-width:800px){.route-map-card{padding:16px}}.route-map-card .mapwrap{margin-top:10px;border:1px solid var(--line);border-radius:16px;background:#f7fbff;overflow:hidden}.route-map-card .mapwrap svg{display:block;width:100%;height:auto}.route-land{fill:#e6ecf4;stroke:#d7dfeb;stroke-width:.5}.route-grat{stroke:#e2e9f2;stroke-width:.5;fill:none}.route-line{fill:none;stroke:#2f5fe0;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}.route-flow{fill:none;stroke:#fff;stroke-width:2.5;stroke-linecap:round;stroke-dasharray:2 14;animation:route-flow 1.2s linear infinite}@keyframes route-flow{to{stroke-dashoffset:-16}}.route-hop{stroke:#fff;stroke-width:2}.route-lbl{font-size:12px;font-weight:600;fill:#15223a}.route-sub{font-size:11px;fill:#5c6d83}`;
-  document.head.append(style);
 
   function displaySeries(targetID, start, end) {
     return pingData.samples
@@ -119,7 +114,7 @@
       const hidden = hiddenTargets.has(target.id);
       return `<button type="button" class="network-quality-target ${hidden ? 'is-hidden' : 'active'}" data-nq-target="${window.esc(target.id)}" title="${window.esc(target.name)}"><i class="nq-dot" style="background:${colors[index % colors.length]}"></i><b class="nq-name">${window.esc(target.name)}</b><strong class="nq-value">${latency}</strong><span class="nq-value nq-loss">${loss}</span></button>`;
     }).join('');
-    card.innerHTML = `<div class="network-quality-head"><h2>网络质量</h2></div>${pingData.targets.length ? chart() : '<div class="nq-empty">请在设置中添加 IP 或域名监测目标</div>'}<div class="network-quality-targets">${targets}</div>`;
+    card.innerHTML = `<div class="network-quality-head"><h2>网络质量</h2></div>${pingData.targets.length ? chart() : '<div class="nq-empty">暂无监测目标</div>'}<div class="network-quality-targets">${targets}</div>`;
     card.querySelectorAll('[data-nq-target]').forEach(button => button.onclick = () => {
       const id = button.dataset.nqTarget;
       if (hiddenTargets.has(id)) hiddenTargets.delete(id); else hiddenTargets.add(id);
@@ -197,9 +192,6 @@
     return networkLoadPromise;
   }
 
-  window.nav = function overviewNav() {
-    return originalNav().replace('仪表盘</button>', '概览</button>');
-  };
 
 
   // 回程路由：主页打开时探测一次，只显示一串箭头，不画地图。
@@ -217,8 +209,9 @@
       host.id = 'route-map-host';
       host.className = 'route-map-host';
     }
-    if (host.parentNode !== view.parentNode || !(view.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING)) {
-      view.insertAdjacentElement('afterend', host);
+    const anchor = document.querySelector('#network-quality-host') || view;
+    if (host.parentNode !== anchor.parentNode || !(anchor.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+      anchor.insertAdjacentElement('afterend', host);
     }
     return host;
   }
@@ -311,7 +304,7 @@
       return;
     }
     const total = Number(hops[hops.length - 1].ms) || 0;
-    const head = `<div class="section-head"><h2>回程路由</h2></div><div class="sub">从服务器到你的位置 · 共 <b>${hops.length - 1} 跳</b> · 往返 <b>${total.toFixed(0)} ms</b></div>`;
+    const head = `<button type="button" class="route-toggle" onclick="this.closest('.route-card').classList.toggle('open')"><span class="t">回程路由</span><span class="s"><b>${hops.length - 1} 跳</b> · 往返 <b>${total.toFixed(0)} ms</b></span><span class="chev">›</span></button><div class="route-body">`;
     // 地图只画能定位的跳；少于 2 个点就只显示箭头串。
     const mapHops = hops.filter(h => h.lat && h.lon);
     let map = '';
@@ -327,9 +320,9 @@
       let labelCount = 0;
       mapHops.forEach((h, i) => {
         const x = routePx(h.sx), y = routePy(h.lat);
-        const c = routeTCls(h.ms), col = c === 'tg' ? '#147a50' : c === 'to' ? '#96650f' : '#b83a45';
+        const c = routeTCls(h.ms), col = c === 'tg' ? '#2e9e6b' : c === 'to' ? '#96650f' : '#c23a22';
         const isFirst = i === 0, isLast = i === mapHops.length - 1;
-        const fill = isFirst ? '#2f5fe0' : isLast ? '#15223a' : col;
+        const fill = isFirst ? '#e85d3d' : isLast ? '#1d1a16' : col;
         svg += `<circle class="route-hop" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${isFirst || isLast ? 8 : 7}" fill="${fill}"><title>${window.esc(h.name)} · ${(Number(h.ms)||0).toFixed(1)} ms</title></circle>`;
         const anchor = x > 880 ? 'end' : 'start', tx = x > 880 ? x - 12 : x + 12;
         if (isFirst) {
@@ -374,7 +367,7 @@
     }).join('<span class="arr">→</span>');
     card.innerHTML = head + map
       + `<div class="pathline">${chain}</div>`
-      + `<div class="foot2"><div class="legend"><span><i class="g"></i>&lt;100ms</span><span><i class="o"></i>100–200ms</span><span><i class="r"></i>&gt;200ms</span></div></div>`;
+      + `<div class="foot2"><div class="legend"><span><i class="g"></i>&lt;100ms</span><span><i class="o"></i>100–200ms</span><span><i class="r"></i>&gt;200ms</span></div></div></div>`;
   }
 
   async function loadRouteMap() {
@@ -384,7 +377,7 @@
     let card = host.querySelector('.route-map-card');
     if (!card) {
       card = document.createElement('section');
-      card.className = 'card section route-map-card';
+      card.className = 'card section route-map-card route-card';
       host.append(card);
     }
     if (routeLoaded) {
@@ -410,7 +403,6 @@
 
   window.viewDashboard = function overviewDashboard() {
     originalDashboard();
-    document.querySelectorAll('[aria-label="返回仪表盘"]').forEach(element => element.setAttribute('aria-label', '返回概览'));
     const host = ensureNetworkHost();
     if (!host) return;
     // 网络质量卡只在首次挂载时渲染一次：仪表盘每 2 秒刷新都会跑这个

@@ -247,12 +247,12 @@ func TestNormalizeRealityCandidates(t *testing.T) {
 func TestSubscriptionPageShowsUsageRemainingAndExpiry(t *testing.T) {
 	a := testApp(t)
 	page := a.subscriptionPage(config.Client{Username: "alice", UsedBytes: 5 * 1024 * 1024, TotalLimitBytes: 100 * 1024 * 1024, MonthlyUsedBytes: 2 * 1024 * 1024, MonthlyLimitBytes: 10 * 1024 * 1024, ExpiresAt: "2027-01-01"}, 2, "https://example.test/sub/alice")
-	for _, text := range []string{"用流量", "剩余总流量", "到期日", "2027-01-01"} {
+	for _, text := range []string{"已用流量", "剩余", "本月流量", "今日流量", "到期日", "2027-01-01"} {
 		if !strings.Contains(page, text) {
 			t.Fatalf("subscription page missing %q", text)
 		}
 	}
-	for _, text := range []string{"每月限额", "本月使用", "本月流量", "累计使用", "总配额", "有效期"} {
+	for _, text := range []string{"每月限额", "本月使用", "累计使用", "总配额", "有效期"} {
 		if strings.Contains(page, text) {
 			t.Fatalf("subscription page should not contain %q", text)
 		}
@@ -562,7 +562,7 @@ func TestProtocolLinksAndClientEdit(t *testing.T) {
 	browser.Header.Set("user-agent", "Mozilla/5.0")
 	page := httptest.NewRecorder()
 	h.ServeHTTP(page, browser)
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "KotaUI") || !strings.Contains(page.Body.String(), "连接正常") || !strings.Contains(page.Body.String(), `kotaui-logo.png`) || strings.Contains(page.Body.String(), "vless://") {
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "KotaUI") || !strings.Contains(page.Body.String(), "个节点") || !strings.Contains(page.Body.String(), `kotaui-logo.png`) || strings.Contains(page.Body.String(), "vless://") {
 		t.Fatalf("browser subscription page: %d %s", page.Code, page.Body.String())
 	}
 }

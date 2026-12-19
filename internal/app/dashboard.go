@@ -7,7 +7,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -40,61 +39,6 @@ type healthHint struct {
 // 可能没有流量增量，窗口太短会把正在用的用户误报为不在线。
 const onlineActivityWindow = 45 * time.Second
 
-// splitHostAddresses 把地址字符串分成 IPv4/IPv6 两组：去掉回环、链路本地、
-// 组播和非法地址，去掉掩码和 zone 后缀，去重并排序。
-func splitHostAddresses(addrs []string) (ipv4, ipv6 []string) {
-	seen4, seen6 := map[string]bool{}, map[string]bool{}
-	for _, raw := range addrs {
-		text := raw
-		if i := strings.Index(text, "/"); i >= 0 {
-			text = text[:i]
-		}
-		if i := strings.Index(text, "%"); i >= 0 {
-			text = text[:i]
-		}
-		ip := net.ParseIP(strings.TrimSpace(text))
-		if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() {
-			continue
-		}
-		if ip.To4() != nil {
-			if !seen4[ip.String()] {
-				seen4[ip.String()] = true
-				ipv4 = append(ipv4, ip.String())
-			}
-		} else {
-			if !seen6[ip.String()] {
-				seen6[ip.String()] = true
-				ipv6 = append(ipv6, ip.String())
-			}
-		}
-	}
-	sort.Strings(ipv4)
-	sort.Strings(ipv6)
-	return ipv4, ipv6
-}
-
-// hostAddresses 返回主机各网卡上的 IPv4/IPv6 地址（不含回环与链路本地）。
-func hostAddresses() (ipv4, ipv6 []string) {
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		return nil, nil
-	}
-	raw := []string{}
-	for _, iface := range interfaces {
-		if iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, addr := range addrs {
-			raw = append(raw, addr.String())
-		}
-	}
-	return splitHostAddresses(raw)
-}
-
 func recordedUptime(path string, now time.Time) int64 {
 	body, err := os.ReadFile(path)
 	if err != nil {
@@ -109,30 +53,6 @@ func recordedUptime(path string, now time.Time) int64 {
 		return 0
 	}
 	return int64(elapsed.Seconds())
-}
-
-func coreUptimeSeconds(now time.Time, bootSeconds float64) int64 {
-	if u := managedSingBoxProcessUptime(bootSeconds); u > 0 {
-		return u
-	}
-	if u := recordedUptime("/run/kotaui-singbox.started", now); u > 0 {
-		return u
-	}
-	if stamp := serviceActiveUnix("kotaui-singbox"); stamp > 0 {
-		elapsed := now.Unix() - stamp
-		if elapsed > 0 {
-			return elapsed
-		}
-	}
-	return 0
-}
-
-func managedSingBoxProcessUptime(bootSeconds float64) int64 {
-	pid := singBoxServicePID()
-	if pid <= 0 {
-		return 0
-	}
-	return singBoxProcessUptimeFromProc("/proc", pid, bootSeconds)
 }
 
 func singBoxServicePID() int {
@@ -248,23 +168,6 @@ func uptimeFromStartTicks(startTicks int64, clk int64, bootSeconds float64) int6
 		return 1
 	}
 	return elapsed
-}
-
-func serviceActiveUnix(unit string) int64 {
-	if !systemdAvailable() {
-		return 0
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	out, err := exec.CommandContext(ctx, "systemctl", "show", unit, "--property=ActiveEnterTimestampUSec", "--value").Output()
-	cancel()
-	if err != nil {
-		return 0
-	}
-	usec, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
-	if err != nil || usec <= 0 {
-		return 0
-	}
-	return usec / 1_000_000
 }
 
 func recentOnlineUsers(clients []config.Client, now time.Time) []map[string]any {
@@ -497,29 +400,22 @@ func (a *App) dashboard(w http.ResponseWriter, _ *http.Request) {
 		{"id": "panel", "name": "KotaUI 面板", "running": serviceRunning("kotaui")},
 		{"id": "singbox", "name": "sing-box 核心", "running": serviceRunning("kotaui-singbox")},
 	}
-	uptimeNow := time.Now()
 	bootSeconds := procBootSeconds()
-	hostIPv4, hostIPv6 := hostAddresses()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"hostIPv4":            hostIPv4,
-		"hostIPv6":            hostIPv6,
 		"metrics":             system.Collect(a.runtime.DataDir, ports),
 		"activeClients":       active,
 		"onlineUsers":         recentOnlineUsers(s.Clients, time.Now()),
 		"panelUptime":         panelUptimeSeconds(a.startedAt, bootSeconds),
-		"coreUptime":          coreUptimeSeconds(uptimeNow, bootSeconds),
 		"inboundCount":        len(s.Inbounds),
 		"clientCount":         len(s.Clients),
 		"totalUsed":           totalUsed,
 		"monthlyUsed":         monthlyUsed,
 		"monthlyDownload":     monthlyDownload,
-		"panelURL":            a.panelURL(),
 		"subscriptionBaseURL": a.subscriptionBaseURL(s.Settings.SubscriptionPath),
 		"version":             config.Version,
 		"certificate":         certificate,
 		"services":            services,
 		"healthHints":         dashboardHints(s, certificate, services),
-		"dailyTraffic":        lastFifteenDays(s, time.Now()),
 		"dailyTrafficByUser":  dailyTrafficByUser(s, time.Now()),
 		"liveSites":           liveSites,
 	})

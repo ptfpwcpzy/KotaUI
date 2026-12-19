@@ -453,32 +453,6 @@ func (a *App) recordDailyUsage(totalUsed int64, now time.Time) {
 	})
 }
 
-func lastFifteenDays(s config.State, now time.Time) []map[string]any {
-	byDate := map[string]int64{}
-	for _, row := range s.DailyUsage {
-		byDate[row.Date] = row.Bytes
-	}
-	out := make([]map[string]any, 0, 15)
-	base := time.Date(now.In(config.PanelLocation).Year(), now.In(config.PanelLocation).Month(), now.In(config.PanelLocation).Day(), 0, 0, 0, 0, config.PanelLocation)
-	for i := 14; i >= 0; i-- {
-		day := base.AddDate(0, 0, -i).Format("2006-01-02")
-		bytes := byDate[day]
-		if day == s.DailyDate {
-			delta := int64(0)
-			for _, client := range s.Clients {
-				delta += client.UsedBytes
-			}
-			delta -= s.DailyAnchor
-			if delta < 0 {
-				delta = 0
-			}
-			bytes = delta
-		}
-		out = append(out, map[string]any{"date": day, "bytes": bytes})
-	}
-	return out
-}
-
 func dailyTrafficByUser(s config.State, now time.Time) []map[string]any {
 	// 保持客户端列表顺序：图例按此顺序排列，堆叠柱自下而上也是此顺序
 	clients := s.Clients

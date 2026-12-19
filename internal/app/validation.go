@@ -195,7 +195,7 @@ func protocolDisplayName(protocol string) string {
 	case "tuic":
 		return "TUIC"
 	case "shadowsocks2022":
-		return "Shadowsocks 2022"
+		return "Shadowsocks"
 	default:
 		return protocol
 	}
