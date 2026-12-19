@@ -1,4 +1,0 @@
-/* Design reminder: light, compact KotaUI overview. Address information stays readable without competing with the dashboard gauges. The shared China-map mark remains clear at small header sizes. */
-.runtime-live small{color:var(--ink);font-size:14px;font-weight:700;line-height:1.35}
-@media (max-width:800px),(max-aspect-ratio:3/4){.runtime-live small{font-size:12px;line-height:1.45}}
-.logo{background:#fff url('/assets/kotaui-logo.png') center/40px 40px no-repeat!important;border:1px solid var(--line);padding:2px}.logo:after{display:none!important}.logo svg{visibility:hidden}
