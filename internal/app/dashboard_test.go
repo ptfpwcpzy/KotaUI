@@ -6,10 +6,9 @@ import (
 	"testing"
 )
 
-// TestDashboardRefreshSkipsUnchangedSections 保证仪表盘 2 秒刷新时，内容没
-// 变的区块不再重写 innerHTML（重写会把用户正在选中的文字打断，主机地址
-// 和流量详情里的网站选不中都是这么来的）。四个区块和流量详情区都要守，
-// 首屏渲染也要把主机地址条算进去、并记下初始内容，否则第一次刷新仍会重写。
+// TestDashboardRefreshSkipsUnchangedSections 保证仪表盘 2 秒刷新时走增量
+// 更新：速率卡只改数字/仪表弧线（整卡重写会闪烁并重启入场动画），统计和
+// 资源只改文本/进度条宽度，待处理和流量详情没变不重写 innerHTML。
 func TestDashboardRefreshSkipsUnchangedSections(t *testing.T) {
 	raw, err := os.ReadFile("web/index.html")
 	if err != nil {
@@ -17,9 +16,9 @@ func TestDashboardRefreshSkipsUnchangedSections(t *testing.T) {
 	}
 	html := string(raw)
 	for _, want := range []string{
-		"if(lastDashParts.hero!==hero)host.querySelector('.dash-hero').innerHTML=hero;",
-		"if(lastDashParts.stats!==stats)host.querySelector('.dash-stats').innerHTML=stats;",
-		"if(lastDashParts.res!==res)host.querySelector('.dash-res').innerHTML=res;",
+		"if(!updateHeroLive({rx:netRates.rx,tx:netRates.tx,today,tcp:m.activeConnections||0,uptime:dash.panelUptime,liveHTML}))host.querySelector('.dash-hero').innerHTML=hero;",
+		"if(!updateLiveTexts('.dash-stats',{month:bytes(monthUsed),total:bytes(dash.totalUsed),inb:enabledIn+' / '+(dash.inboundCount||0),cli:enabledCl+' / '+totalCl}))host.querySelector('.dash-stats').innerHTML=stats;",
+		"cpuBar.style.width=cpuPct+'%';memBar.style.width=memPct+'%'",
 		"if(lastDashParts.notices!==notices)host.querySelector('.dashboard-notices').innerHTML=notices;",
 		"lastDashParts=parts;",
 		"if(html!==lastWeekDetailHTML){el.innerHTML=html;lastWeekDetailHTML=html}",

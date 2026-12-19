@@ -48,13 +48,16 @@
     return result;
   }
 
-  function stepPath(points, x, y) {
+  function smoothPath(points, x, y) {
     if (!points.length) return '';
-    let path = `M${x(points[0].time)},${y(points[0].value)}`;
-    for (let index = 1; index < points.length; index += 1) {
-      const previous = points[index - 1];
-      const current = points[index];
-      path += ` L${x(current.time)},${y(previous.value)} L${x(current.time)},${y(current.value)}`;
+    const pts = points.map(point => [x(point.time), y(point.value)]);
+    if (pts.length < 3) return pts.map((pt, i) => (i ? 'L' : 'M') + pt[0].toFixed(1) + ',' + pt[1].toFixed(1)).join(' ');
+    let path = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(pts.length - 1, i + 2)];
+      const c1x = p1[0] + (p2[0] - p0[0]) / 6, c1y = p1[1] + (p2[1] - p0[1]) / 6;
+      const c2x = p2[0] - (p3[0] - p1[0]) / 6, c2y = p2[1] - (p3[1] - p1[1]) / 6;
+      path += ` C${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
     }
     return path;
   }
@@ -62,12 +65,12 @@
   function chart() {
     const mobile = window.matchMedia('(max-width: 800px)').matches;
     const width = mobile ? 360 : 900;
-    const height = mobile ? 280 : 380;
-    const left = mobile ? 42 : 48, right = mobile ? 10 : 14;
-    const top = mobile ? 16 : 24, bottom = mobile ? 36 : 44;
+    const height = mobile ? 150 : 220;
+    const left = mobile ? 34 : 44, right = mobile ? 8 : 14;
+    const top = mobile ? 12 : 18, bottom = mobile ? 26 : 34;
     const innerW = width - left - right, innerH = height - top - bottom;
     const now = Date.now(), start = now - 24 * 60 * 60 * 1000;
-    const seriesByTarget = pingData.targets.map(target => compactSeries(displaySeries(target.id, start, now), mobile ? 240 : 720));
+    const seriesByTarget = pingData.targets.map(target => compactSeries(displaySeries(target.id, start, now), mobile ? 72 : 240));
     const values = seriesByTarget.flatMap((series, index) => hiddenTargets.has(pingData.targets[index].id) ? [] : series
       .filter(point => point.value !== null)
       .map(point => point.value));
@@ -79,19 +82,19 @@
     for (let index = 0; index <= 4; index += 1) {
       const yy = top + innerH * index / 4;
       const value = (yMax * (4 - index) / 4).toFixed(0);
-      svg += `<line x1="${left}" x2="${width - right}" y1="${yy}" y2="${yy}" stroke="#e4e9f0"/><text x="${left - 8}" y="${yy + 4}" text-anchor="end" fill="#5c6d83" font-size="12">${value}</text>`;
+      svg += `<line x1="${left}" x2="${width - right}" y1="${yy}" y2="${yy}" stroke="#eee3cd"/><text x="${left - 6}" y="${yy + 4}" text-anchor="end" fill="#a39a89" font-size="11">${value}</text>`;
     }
     [0, .5, 1].forEach(position => {
       const xx = left + innerW * position;
       const date = new Date(start + (now - start) * position);
-      svg += `<text x="${xx}" y="${height - 10}" text-anchor="${position === 0 ? 'start' : position === 1 ? 'end' : 'middle'}" fill="#5c6d83" font-size="12">${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}</text>`;
+      svg += `<text x="${xx}" y="${height - 10}" text-anchor="${position === 0 ? 'start' : position === 1 ? 'end' : 'middle'}" fill="#a39a89" font-size="11">${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}</text>`;
     });
     pingData.targets.forEach((target, index) => {
       if (hiddenTargets.has(target.id)) return;
       const series = seriesByTarget[index];
       let segment = [];
       const flush = () => {
-        if (segment.length) svg += `<path d="${stepPath(segment, x, y)}" fill="none" stroke="${colors[index % colors.length]}" stroke-width="1.2" stroke-linecap="square" stroke-linejoin="miter"/>`;
+        if (segment.length) svg += `<path class="curve" d="${smoothPath(segment, x, y)}" fill="none" stroke="${colors[index % colors.length]}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" opacity="0.92"/>`;
         segment = [];
       };
       series.forEach(point => {
@@ -112,9 +115,9 @@
       const latency = hasSummary ? `${(Number(summary.averageMs)||0).toFixed(1)}ms` : '--';
       const loss = hasSummary ? `${(Number(summary.lossPercent)||0).toFixed(2)}%` : '--';
       const hidden = hiddenTargets.has(target.id);
-      return `<button type="button" class="network-quality-target ${hidden ? 'is-hidden' : 'active'}" data-nq-target="${window.esc(target.id)}" title="${window.esc(target.name)}"><i class="nq-dot" style="background:${colors[index % colors.length]}"></i><b class="nq-name">${window.esc(target.name)}</b><strong class="nq-value">${latency}</strong><span class="nq-value nq-loss">${loss}</span></button>`;
+      return `<button type="button" class="network-quality-target ${hidden ? 'is-hidden' : 'active'}" data-nq-target="${window.esc(target.id)}" title="${window.esc(target.name)}"><i class="nq-dot" style="background:${colors[index % colors.length]}"></i><b class="nq-name">${window.esc(target.name)}</b><span class="nq-val"><strong>${latency}</strong><span class="nq-loss">${loss}</span></span></button>`;
     }).join('');
-    card.innerHTML = `<div class="network-quality-head"><h2>网络质量</h2></div>${pingData.targets.length ? chart() : '<div class="nq-empty">暂无监测目标</div>'}<div class="network-quality-targets">${targets}</div>`;
+    card.innerHTML = `<div class="network-quality-head"><h2>网络质量</h2><span class="sub">24 小时</span></div>${pingData.targets.length ? chart() : '<div class="nq-empty">暂无监测目标</div>'}<div class="network-quality-targets">${targets}</div>`;
     card.querySelectorAll('[data-nq-target]').forEach(button => button.onclick = () => {
       const id = button.dataset.nqTarget;
       if (hiddenTargets.has(id)) hiddenTargets.delete(id); else hiddenTargets.add(id);
