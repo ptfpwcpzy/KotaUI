@@ -211,7 +211,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, a.runtime.PanelPath, http.StatusFound)
 	})
-	return withSecurityHeaders(mux)
+	return withSecurityHeaders(gzipAPIMiddleware(mux))
 }
 
 func (a *App) Serve() error {
@@ -239,19 +239,32 @@ func writeStaticBody(w http.ResponseWriter, r *http.Request, body []byte, conten
 }
 
 func (a *App) panel(w http.ResponseWriter, r *http.Request) {
+	if panelAsset != nil {
+		serveAsset(w, r, panelAsset, "no-cache")
+		return
+	}
 	body, _ := files.ReadFile("web/index.html")
 	writeStaticBody(w, r, body, "text/html; charset=utf-8")
 }
 
 func embeddedAsset(name, contentType string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		body, err := files.ReadFile(name)
-		if err != nil {
-			http.NotFound(w, nil)
-			return
+		asset := staticAssets[name]
+		if asset == nil {
+			body, err := files.ReadFile(name)
+			if err != nil {
+				http.NotFound(w, nil)
+				return
+			}
+			asset = makeAsset(body, contentType)
 		}
-		w.Header().Set("cache-control", "no-store")
-		writeStaticBody(w, r, body, contentType)
+		// 带当前版本指纹的 URL 内容永不变，强缓存一年；无指纹或旧指纹
+		// 走 ETag 协商，更新后不会拿到旧文件。
+		if r.URL.Query().Get("v") == asset.version {
+			serveAsset(w, r, asset, "public, max-age=31536000, immutable")
+		} else {
+			serveAsset(w, r, asset, "no-cache")
+		}
 	}
 }
 

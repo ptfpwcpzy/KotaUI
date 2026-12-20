@@ -773,10 +773,15 @@ download_prebuilt(){
   command -v tar >/dev/null 2>&1 || return 1
   dl_pkg="kotaui-linux-${dl_arch}.tar.gz"
   dl_tmp=$(mktemp -d) || return 1
-  if ! curl -fsSL --retry 2 --connect-timeout 10 --max-time 600 --max-filesize 536870912 "$dl_url/$dl_pkg" -o "$dl_tmp/pkg.tar.gz" 2>/dev/null; then
-    rm -rf "$dl_tmp"; return 1
-  fi
-  if ! curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 "$dl_url/$dl_pkg.sha256" -o "$dl_tmp/pkg.sha256" 2>/dev/null; then
+  # 包和校验文件并行下载，校验逻辑不变。
+  curl -fsSL --retry 2 --connect-timeout 10 --max-time 600 --max-filesize 536870912 "$dl_url/$dl_pkg" -o "$dl_tmp/pkg.tar.gz" 2>/dev/null &
+  dl_pkg_pid=$!
+  curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 "$dl_url/$dl_pkg.sha256" -o "$dl_tmp/pkg.sha256" 2>/dev/null &
+  dl_sha_pid=$!
+  dl_ok=1
+  wait "$dl_pkg_pid" || dl_ok=0
+  wait "$dl_sha_pid" || dl_ok=0
+  if [ "$dl_ok" != 1 ]; then
     rm -rf "$dl_tmp"; return 1
   fi
   dl_want=$(awk 'NR==1{print $1}' "$dl_tmp/pkg.sha256")
@@ -1193,10 +1198,10 @@ do_update(){
   update_status running '正在检查新版本是否正常运行…'
   health_ok=0
   attempt=0
-  while [ "$attempt" -lt 15 ]; do
+  while [ "$attempt" -lt 75 ]; do
     if run_tracked "$BIN_DIR/kota" check >/dev/null 2>&1 && running kotaui && running kotaui-singbox; then health_ok=1; break; fi
     attempt=$((attempt + 1))
-    sleep 1
+    sleep 0.2
   done
   if [ "$health_ok" = 0 ]; then
     restore_old_version

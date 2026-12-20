@@ -404,10 +404,10 @@ func (a *App) dashboard(w http.ResponseWriter, _ *http.Request) {
 		monthlyUsed += client.MonthlyUsedBytes
 		monthlyDownload += client.MonthlyDownloadBytes
 	}
-	certificate := certificateStatusForHost(a.runtime.TLSCert, a.runtime.Domain)
+	certificate := certificateStatusCached(a.runtime.TLSCert, a.runtime.Domain)
 	services := []map[string]any{
-		{"id": "panel", "name": "KotaUI 面板", "running": serviceRunning("kotaui")},
-		{"id": "singbox", "name": "sing-box 核心", "running": serviceRunning("kotaui-singbox")},
+		{"id": "panel", "name": "KotaUI 面板", "running": serviceRunningCached("kotaui")},
+		{"id": "singbox", "name": "sing-box 核心", "running": serviceRunningCached("kotaui-singbox")},
 	}
 	bootSeconds := procBootSeconds()
 	writeJSON(w, http.StatusOK, map[string]any{

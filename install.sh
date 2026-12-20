@@ -290,6 +290,7 @@ make_install_backup(){
   [ -r "$DATA_DIR/runtime.env" ] && INSTALL_HAD_RUNTIME=1
   [ -e "$DATA_DIR" ] && INSTALL_HAD_DATA_DIR=1
   [ -e "$PREFIX" ] && INSTALL_HAD_PREFIX=1
+  [ "${VENV_CREATED_PREFIX:-0}" = 1 ] && INSTALL_HAD_PREFIX=0
   # 旧安装的证书归属：同域名且记录为 KotaUI 新建时保留标记，
   # 重装复用证书后卸载仍能删；其余情况按已存在/共享处理。
   CERT_OWNED_PRESERVE=0
@@ -382,6 +383,9 @@ rollback_install(){
 install_exit_trap(){
   trap_rc=$?
   trap - EXIT INT TERM HUP
+  for bg_pid in ${PREBUILT_BG_PID:-} ${VENV_BG_PID:-}; do
+    kill "$bg_pid" 2>/dev/null || true
+  done
   if [ -n "$SOURCE_TMP_DIR" ]; then
     case "$SOURCE_TMP_DIR" in /tmp/*|/var/tmp/*) rm -rf "$SOURCE_TMP_DIR";; esac
     SOURCE_TMP_DIR=''
@@ -460,6 +464,7 @@ progress(){
 # 长任务：后台执行，前台 spinner + 已用时间；失败时打印尾部日志并保留日志文件
 task(){
   desc=$1; shift
+  if [ "${TASK_QUIET:-0}" = 1 ]; then "$@"; return $?; fi
   log=$(mktemp); rc=""; start=$(date +%s)
   if [ "$TTY" = 0 ]; then printf '    … %s\n' "$desc" >&2; fi
   "$@" >"$log" 2>&1 &
@@ -770,10 +775,15 @@ download_prebuilt(){
   command -v tar >/dev/null 2>&1 || return 1
   dl_pkg="kotaui-linux-${dl_arch}.tar.gz"
   dl_tmp=$(mktemp -d) || return 1
-  if ! curl -fsSL --retry 2 --connect-timeout 10 --max-time 600 --max-filesize 536870912 "$dl_url/$dl_pkg" -o "$dl_tmp/pkg.tar.gz" 2>/dev/null; then
-    rm -rf "$dl_tmp"; return 1
-  fi
-  if ! curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 "$dl_url/$dl_pkg.sha256" -o "$dl_tmp/pkg.sha256" 2>/dev/null; then
+  # 包和校验文件并行下载，校验逻辑不变。
+  curl -fsSL --retry 2 --connect-timeout 10 --max-time 600 --max-filesize 536870912 "$dl_url/$dl_pkg" -o "$dl_tmp/pkg.tar.gz" 2>/dev/null &
+  dl_pkg_pid=$!
+  curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 "$dl_url/$dl_pkg.sha256" -o "$dl_tmp/pkg.sha256" 2>/dev/null &
+  dl_sha_pid=$!
+  dl_ok=1
+  wait "$dl_pkg_pid" || dl_ok=0
+  wait "$dl_sha_pid" || dl_ok=0
+  if [ "$dl_ok" != 1 ]; then
     rm -rf "$dl_tmp"; return 1
   fi
   dl_want=$(awk 'NR==1{print $1}' "$dl_tmp/pkg.sha256")
@@ -824,6 +834,41 @@ prebuilt_allowed(){
   [ -z "${KOTAUI_SINGBOX_VERSION:-}" ] && [ -z "${KOTAUI_SINGBOX_BUILD_TAGS:-}" ] \
     && [ -z "${KOTAUI_SINGBOX_SOURCE_URL:-}" ] && [ -z "${KOTAUI_SINGBOX_STATS_CORE:-}" ] \
     && [ -z "${KOTAUI_SINGBOX_PATCH_DIR:-}" ]
+}
+
+
+# 成品下载与装依赖并行：问完参数就后台下载，装完依赖直接用，
+# 不再串行等 20MB。失败照旧回落源码编译，校验逻辑不变。
+PREBUILT_BG_PID=''; PREBUILT_BG_FAILED=0
+start_prebuilt_bg(){
+  [ -z "$SOURCE_DIR" ] && prebuilt_allowed || return 0
+  command -v curl >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1 \
+    && command -v tar >/dev/null 2>&1 && prebuilt_arch >/dev/null || return 0
+  SOURCE_DIR=$(mktemp -d) || { SOURCE_DIR=''; return 0; }
+  SOURCE_TMP_DIR=$SOURCE_DIR
+  ( if download_prebuilt "$PREBUILT_BASE/latest/download" "$SOURCE_DIR"; then
+      printf '%s\n' "$PREBUILT_COMMIT" > "$SOURCE_DIR/.bg-commit"
+      printf '0\n' > "$SOURCE_DIR/.bg-rc"
+    else
+      printf '1\n' > "$SOURCE_DIR/.bg-rc"
+    fi ) >/dev/null 2>&1 &
+  PREBUILT_BG_PID=$!
+  sub_note "预编译成品正在后台下载，与安装运行环境并行…"
+}
+
+# IP 证书专用 Certbot venv 与装面板并行：依赖装完就后台建，
+# 申请证书时等它。系统 certbot 已支持 IP 或 venv 已可用则不建。
+VENV_BG_PID=''; VENV_CREATED_PREFIX=0
+start_venv_bg(){
+  [ "$CERT_TYPE" = ip ] || return 0
+  certbot_supports_ip "$PREFIX/certbot-venv/bin/certbot" && return 0
+  [ -e "$DATA_DIR/certbot-venv" ] && return 0
+  certbot_supports_ip "$CERTBOT_BIN" && return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  [ -e "$PREFIX" ] || VENV_CREATED_PREFIX=1
+  ( TASK_QUIET=1; export TASK_QUIET; build_ip_certbot_venv ) >/dev/null 2>&1 &
+  VENV_BG_PID=$!
+  sub_note "专用 Certbot 正在后台准备，与安装面板并行…"
 }
 
 choose_certificate(){
@@ -929,28 +974,52 @@ choose_admin(){
 # git ls-remote 判版，成品拿不到时回落源码靠 git clone。
 # flock 是更新/续签互斥锁的依赖：Alpine 包名就叫 flock，
 # Debian/Ubuntu 在 util-linux 里。没它更新/续签会拒绝无锁运行，必须装上。
+# 只装缺的包：已装的跳过，全齐时连包索引都不拉（apk --no-cache
+# 每次拉索引、apt-get update 每次刷列表，都是白等）。pip/venv 只
+# 有 IP 证书建专用 Certbot 时才需要，域名证书不装。
 _install_deps(){
   case "$(os_id)" in
     alpine)
-      apk add --no-cache ca-certificates curl certbot openssl iputils python3 py3-pip py3-virtualenv git flock
+      id_pkgs='ca-certificates curl certbot openssl iputils git flock'
+      [ "$CERT_TYPE" = ip ] && id_pkgs="$id_pkgs python3 py3-pip py3-virtualenv"
+      id_missing=''
+      for id_p in $id_pkgs; do
+        apk info -e "$id_p" >/dev/null 2>&1 || id_missing="$id_missing $id_p"
+      done
+      [ -n "$id_missing" ] || return 0
+      # shellcheck disable=SC2086
+      apk add --no-cache $id_missing
       ;;
     debian|ubuntu)
-      apt-get update -qq
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl certbot openssl iputils-ping python3 python3-venv python3-pip git util-linux
+      id_pkgs='ca-certificates curl certbot openssl iputils-ping git util-linux'
+      [ "$CERT_TYPE" = ip ] && id_pkgs="$id_pkgs python3 python3-venv python3-pip"
+      id_missing=''
+      for id_p in $id_pkgs; do
+        dpkg -s "$id_p" >/dev/null 2>&1 || id_missing="$id_missing $id_p"
+      done
+      [ -n "$id_missing" ] || return 0
+      # 索引 1 天内刷过就不重复 update；装失败（索引过期/包改名）
+      # 再 update 重试一次，不弱化最终结果。
+      if [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name '*_Packages*' -mtime -1 2>/dev/null | head -n 1)" ]; then
+        apt-get update -qq
+      fi
+      # shellcheck disable=SC2086
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $id_missing \
+        || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $id_missing; }
       ;;
   esac
 }
 
 # 构建依赖：只有回落源码编译时才装。
 _install_build_deps(){
-  case "$(os_id)" in
-    alpine)
-      apk add --no-cache git
-      ;;
-    debian|ubuntu)
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git golang-go
-      ;;
+  command -v git >/dev/null 2>&1 || case "$(os_id)" in
+    alpine) apk add --no-cache git ;;
+    debian|ubuntu) DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git ;;
   esac
+  # golang-go 只在没有可用 Go 时才装（工具链回落另行下载钉死版本）。
+  if [ "$(os_id)" != alpine ] && ! { command -v go >/dev/null 2>&1 && go_meets_requirement go; }; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends golang-go || true
+  fi
 }
 
 install_packages(){
@@ -959,9 +1028,14 @@ install_packages(){
   command -v flock >/dev/null 2>&1 || fail '未找到 flock（更新/续签互斥锁依赖），请手动安装后重试：Alpine 执行 apk add flock，Debian/Ubuntu 执行 apt-get install util-linux。'
 }
 
+# certbot --help all 要起 Python，慢；同一路径只查一次。
+CSI_CACHE_BIN=''; CSI_CACHE_RC=1
 certbot_supports_ip(){
   [ -x "$1" ] || command -v "$1" >/dev/null 2>&1 || return 1
-  "$1" --help all 2>&1 | grep -q -- '--ip-address'
+  if [ "$CSI_CACHE_BIN" = "$1" ]; then return "$CSI_CACHE_RC"; fi
+  CSI_CACHE_BIN=$1
+  if "$1" --help all 2>&1 | grep -q -- '--ip-address'; then CSI_CACHE_RC=0; else CSI_CACHE_RC=1; fi
+  return "$CSI_CACHE_RC"
 }
 
 # 在程序目录重建专用 Certbot venv。venv 放程序目录：续签 unit 在
@@ -980,7 +1054,7 @@ build_ip_certbot_venv(){
     mv "$venv" "$venv_old" || return 1
   fi
   if task "创建 Certbot 运行环境" python3 -m venv "$venv" \
-    && task "安装新版 Certbot" "$venv/bin/pip" install --quiet --upgrade 'certbot>=5.4,<6' \
+    && task "安装新版 Certbot" "$venv/bin/pip" install --quiet --disable-pip-version-check --no-input --upgrade 'certbot>=5.4,<6' \
     && certbot_supports_ip "$venv/bin/certbot"; then
     case "$venv_old" in "$PREFIX"/.certbot-venv.old.*) rm -rf "$venv_old";; esac
     return 0
@@ -1002,6 +1076,10 @@ cleanup_old_certbot_venv(){
 
 prepare_ip_certbot(){
   [ "$CERT_TYPE" = ip ] || return 0
+  if [ -n "$VENV_BG_PID" ]; then
+    wait "$VENV_BG_PID" 2>/dev/null || true
+    VENV_BG_PID=''
+  fi
   venv="$PREFIX/certbot-venv"
   old_venv="$DATA_DIR/certbot-venv"
   # 程序目录 venv 已可用：直接用，并清掉旧数据目录 venv。
@@ -1113,7 +1191,21 @@ _build_panel(){
 
 install_program(){
   PREBUILT=0
-  if [ -z "$SOURCE_DIR" ] && prebuilt_allowed; then
+  if [ -n "$PREBUILT_BG_PID" ]; then
+    wait "$PREBUILT_BG_PID" 2>/dev/null || true
+    PREBUILT_BG_PID=''
+    if [ "$(cat "$SOURCE_DIR/.bg-rc" 2>/dev/null)" = 0 ]; then
+      PREBUILT=1
+      PREBUILT_COMMIT=$(tr -d '[:space:]' < "$SOURCE_DIR/.bg-commit")
+      rm -f "$SOURCE_DIR/.bg-rc" "$SOURCE_DIR/.bg-commit"
+      sub_ok "预编译成品下载完成。"
+    else
+      PREBUILT_BG_FAILED=1
+      sub_note "成品下载失败，改走源码编译…"
+      rm -rf "$SOURCE_DIR"; SOURCE_DIR=''; SOURCE_TMP_DIR=''
+    fi
+  fi
+  if [ "$PREBUILT" = 0 ] && [ "$PREBUILT_BG_FAILED" = 0 ] && [ -z "$SOURCE_DIR" ] && prebuilt_allowed; then
     SOURCE_DIR=$(mktemp -d); SOURCE_TMP_DIR=$SOURCE_DIR
     sub_note "正在下载预编译成品…"
     if download_prebuilt "$PREBUILT_BASE/latest/download" "$SOURCE_DIR"; then
@@ -1261,8 +1353,8 @@ health_check(){
     if [ "$TTY" = 1 ]; then
       printf '\r\033[2K  %s→%s %s执行服务健康检查%s %s(%ss)%s' "$C_CYAN" "$C_RST" "$C_BOLD" "$C_RST" "$C_DIM" "$el" "$C_RST" >&2
     fi
-    if [ "$attempt" -ge 15 ]; then [ "$TTY" = 1 ] && printf '\n' >&2; fail 'KotaUI 健康检查失败，请执行 kota 查看状态和日志。'; fi
-    sleep 1
+    if [ "$attempt" -ge 75 ]; then [ "$TTY" = 1 ] && printf '\n' >&2; fail 'KotaUI 健康检查失败，请执行 kota 查看状态和日志。'; fi
+    sleep 0.2
   done
   el=$(($(date +%s) - start))
   if [ "$TTY" = 1 ]; then
@@ -1293,7 +1385,9 @@ welcome
 choose_certificate
 choose_panel
 choose_admin
+start_prebuilt_bg
 progress "4/6"; step_begin "4/6" "安装运行环境"; install_packages; step_end
+start_venv_bg
 progress "5/6"; step_begin "5/6" "安装面板与核心"; install_program; step_end
 progress "6/6"; step_begin "6/6" "申请证书、启动服务"; acquire_certificate
 task "注册系统服务" _install_services || fail '系统服务注册失败。'

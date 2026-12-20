@@ -19,7 +19,7 @@ func TestSiteIconKeysMatchFrontend(t *testing.T) {
 		t.Fatal("siteIcons block not found in web/index.html")
 	}
 	frontend := map[string]bool{}
-	for _, km := range regexp.MustCompile(`([A-Za-z0-9_]+):'<svg`).FindAllSubmatch(m[1], -1) {
+	for _, km := range regexp.MustCompile(`([A-Za-z0-9_]+):'[0-3<]`).FindAllSubmatch(m[1], -1) {
 		frontend[string(km[1])] = true
 	}
 	backend := map[string]bool{"un": true}

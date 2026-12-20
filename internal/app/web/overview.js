@@ -376,6 +376,21 @@
       + `<div class="foot2"><div class="legend"><span><i class="g"></i>&lt;100ms</span><span><i class="o"></i>100–200ms</span><span><i class="r"></i>&gt;200ms</span></div></div></div>`;
   }
 
+  let landPromise = null;
+  function ensureLand() {
+    if (typeof LAND !== 'undefined') return Promise.resolve();
+    if (!landPromise) {
+      landPromise = new Promise(resolve => {
+        const el = document.createElement('script');
+        el.src = '/assets/world-land.js';
+        el.onload = resolve;
+        el.onerror = resolve;
+        document.head.appendChild(el);
+      });
+    }
+    return landPromise;
+  }
+
   async function loadRouteMap() {
     if (routeLoading || Date.now() < routeRetryAt) return;
     const host = ensureRouteHost();
@@ -393,7 +408,10 @@
     card.innerHTML = `<div class="section-head"><h2>回程路由</h2></div><div class="sub">正在探测路由…</div>`;
     routeLoading = true;
     try {
-      const response = await fetch('/api/route', { credentials: 'same-origin', cache: 'no-store', signal: timeoutSignal(20000) });
+      const [response] = await Promise.all([
+        fetch('/api/route', { credentials: 'same-origin', cache: 'no-store', signal: timeoutSignal(20000) }),
+        ensureLand(),
+      ]);
       const data = await response.json();
       if (!response.ok || data.error) throw new Error(data.error || ('探测失败：' + response.status));
       routeData = data;

@@ -262,8 +262,8 @@ func TestSubscriptionPageShowsUsageRemainingAndExpiry(t *testing.T) {
 func TestPanelClientSubscriptionScriptUsesSlashSeparatedIdentifier(t *testing.T) {
 	a := testApp(t)
 	panel := request(t, a.Handler(), http.MethodGet, a.runtime.PanelPath, nil, nil)
-	if panel.Code != http.StatusOK || !strings.Contains(panel.Body.String(), `client-subscription.js`) || strings.Contains(panel.Body.String(), `client-subscription.js?`) {
-		t.Fatalf("panel must load the single subscription script without a query suffix: %d", panel.Code)
+	if panel.Code != http.StatusOK || !strings.Contains(panel.Body.String(), `client-subscription.js?v=`) {
+		t.Fatalf("panel must load the single subscription script with a version suffix: %d", panel.Code)
 	}
 	script := request(t, a.Handler(), http.MethodGet, "/assets/client-subscription.js", nil, nil)
 	if script.Code != http.StatusOK || !strings.Contains(script.Body.String(), "if (!client.subscriptionSuffix) return username;") || !strings.Contains(script.Body.String(), "return `${encodeURIComponent(client.subscriptionSuffix)}/${username}`;") || !strings.Contains(script.Body.String(), "item.username === username") {
