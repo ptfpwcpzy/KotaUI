@@ -149,6 +149,34 @@ func TestMapSiteHost(t *testing.T) {
 		{"trafficjunky.com", "pornhub", "Pornhub"},
 		{"nodeseek.com", "nodeseek", "NodeSeek"},
 		{"www.nodeseek.com", "nodeseek", "NodeSeek"},
+		{"muse.ai", "meta", "Muse"},
+		{"www.muse.ai", "meta", "Muse"},
+		{"metaaiusercontent.com", "meta", "Muse"},
+		{"scontent.metaaiusercontent.com", "meta", "Muse"},
+		{"graph.facebook.com", "meta", "Muse"},
+		{"b-graph.facebook.com", "meta", "Muse"},
+		{"gateway.facebook.com", "meta", "Muse"},
+		{"mqtt-mini.facebook.com", "meta", "Muse"},
+		{"edge-chat.facebook.com", "meta", "Muse"},
+		{"www.facebook.com", "facebook", "Facebook"},
+		{"m.facebook.com", "facebook", "Facebook"},
+		{"video.xx.fbcdn.net", "facebook", "Facebook"},
+		{"google.cn", "google", "Google"},
+		{"goo.gl", "google", "Google"},
+		{"www.google-analytics.com", "google", "Google"},
+		{"msedge.net", "microsoft", "Microsoft"},
+		{"copilot.com", "microsoft", "Microsoft"},
+		{"office365.com", "microsoft", "Microsoft"},
+		{"apple.news", "apple", "Apple"},
+		{"applemusic.com", "apple", "Apple"},
+		{"telegram.com", "telegram", "Telegram"},
+		{"github.dev", "github", "GitHub"},
+		{"fortnite.com", "epic", "Epic Games"},
+		{"leagueoflegends.com", "riotgames", "Riot Games"},
+		{"blizzard.com", "battlenet", "Battle.net"},
+		{"mihoyo.com", "hoyoverse", "HoYoverse"},
+		{"zoomgov.com", "zoom", "Zoom"},
+		{"amazonprime.com", "prime", "Prime Video"},
 		{"", "unknown", ""},
 	}
 	for _, tc := range cases {
@@ -244,18 +272,25 @@ func TestBuildSiteRankingMerge(t *testing.T) {
 		"domain:graph.meta.ai":      {Upload: 50, Download: 50, Duration: 20},
 		"domain:hatch-api.meta.ai":  {Upload: 30, Download: 30, Duration: 30},
 		"domain:hatch.metaaivm.com": {Upload: 40, Download: 40, Duration: 40},
+		"domain:muse.ai":            {Upload: 10, Download: 10, Duration: 5},
+		"domain:graph.facebook.com": {Upload: 20, Download: 20, Duration: 5},
+		"domain:www.facebook.com":   {Upload: 5, Download: 5, Duration: 5},
 		"domain:zouter.5224210.xyz": {Upload: 40, Download: 40, Duration: 5},
 		"domain:vmiss3.5224210.xyz": {Upload: 60, Download: 60, Duration: 7},
 	}
 	ranking := buildSiteRanking(ledger, "usa", "")
-	if len(ranking.Sites) != 2 {
-		t.Fatalf("sites = %d, want 2: %+v", len(ranking.Sites), ranking.Sites)
+	if len(ranking.Sites) != 3 {
+		t.Fatalf("sites = %d, want 3: %+v", len(ranking.Sites), ranking.Sites)
 	}
 	meta := ranking.Sites[0]
-	if meta.Name != "Muse" || meta.Domain != "meta.ai" || meta.Icon != "meta" || meta.Bytes != 440 || meta.Duration != 100 {
-		t.Errorf("meta row = %+v, want Muse/meta.ai/meta/440/100", meta)
+	if meta.Name != "Muse" || meta.Domain != "meta.ai" || meta.Icon != "meta" || meta.Bytes != 500 || meta.Duration != 110 {
+		t.Errorf("meta row = %+v, want Muse/meta.ai/meta/500/110", meta)
 	}
 	priv := ranking.Sites[1]
+	fb := ranking.Sites[2]
+	if fb.Name != "Facebook" || fb.Bytes != 10 {
+		t.Errorf("facebook row = %+v, want Facebook/10", fb)
+	}
 	if priv.Name != "5224210.xyz" || priv.Domain != "5224210.xyz" || priv.Icon != "un" || priv.Bytes != 200 || priv.Duration != 12 {
 		t.Errorf("private row = %+v, want 5224210.xyz/5224210.xyz/un/200/12", priv)
 	}
