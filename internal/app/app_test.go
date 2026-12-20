@@ -246,8 +246,8 @@ func TestNormalizeRealityCandidates(t *testing.T) {
 
 func TestSubscriptionPageShowsUsageRemainingAndExpiry(t *testing.T) {
 	a := testApp(t)
-	page := a.subscriptionPage(config.Client{Username: "alice", UsedBytes: 5 * 1024 * 1024, TotalLimitBytes: 100 * 1024 * 1024, MonthlyUsedBytes: 2 * 1024 * 1024, MonthlyLimitBytes: 10 * 1024 * 1024, ExpiresAt: "2027-01-01"}, 2, "https://example.test/sub/alice")
-	for _, text := range []string{"已用流量", "剩余", "本月流量", "今日流量", "到期日", "2027-01-01"} {
+	page := a.subscriptionPage(config.Client{Username: "alice", UsedBytes: 5 * 1024 * 1024, TotalLimitBytes: 100 * 1024 * 1024, MonthlyUsedBytes: 2 * 1024 * 1024, MonthlyLimitBytes: 10 * 1024 * 1024, ExpiresAt: "2027-01-01"}, "vless://u@h:443#alice-reality\nhy2://p@h:443#alice-hy2", "https://example.test/sub/alice")
+	for _, text := range []string{"已用流量", "剩余流量", "本月流量", "今日流量", "到期日", "2027-01-01", "一键导入", "shadowrocket://add/sub://", "clashmeta://install-config?url=", "v2rayng://install-sub?url=", "nekobox://install-sub?url=", "hako://install-config?rules=original", "stash://install-config?url=", "surge:///install-config?url=", "quantumult-x:///add-resource?remote-resource=", "loon://import?nodelist=", "sing-box://import-remote-profile?url=", "节点列表", "VLESS Reality", "Hysteria2", "复制订阅地址"} {
 		if !strings.Contains(page, text) {
 			t.Fatalf("subscription page missing %q", text)
 		}
@@ -562,7 +562,7 @@ func TestProtocolLinksAndClientEdit(t *testing.T) {
 	browser.Header.Set("user-agent", "Mozilla/5.0")
 	page := httptest.NewRecorder()
 	h.ServeHTTP(page, browser)
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "KotaUI") || !strings.Contains(page.Body.String(), "个节点") || !strings.Contains(page.Body.String(), `kotaui-logo.png`) || strings.Contains(page.Body.String(), "vless://") {
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "KotaUI") || !strings.Contains(page.Body.String(), "个节点") || !strings.Contains(page.Body.String(), `kotaui-logo.png`) || !strings.Contains(page.Body.String(), "data-link=") {
 		t.Fatalf("browser subscription page: %d %s", page.Code, page.Body.String())
 	}
 }
