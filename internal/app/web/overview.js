@@ -12,6 +12,7 @@
   let networkRetryAt = 0;
   let networkNextRefreshAt = 0;
   let networkFailureCount = 0;
+  let networkError = false;
   let networkRetryTimer = 0;
 
   function displaySeries(targetID, start, end) {
@@ -119,7 +120,7 @@
       const hidden = hiddenTargets.has(target.id);
       return `<button type="button" class="network-quality-target ${hidden ? 'is-hidden' : 'active'}" data-nq-target="${window.esc(target.id)}" title="${window.esc(target.name)}"><i class="nq-dot" style="background:${colors[index % colors.length]}"></i><b class="nq-name">${window.esc(target.name)}</b><span class="nq-val"><strong>${latency}</strong><span class="nq-loss">${loss}</span></span></button>`;
     }).join('');
-    card.innerHTML = `<div class="network-quality-head"><h2>网络质量</h2><span class="sub">24 小时</span></div>${pingData.targets.length ? chart() : `<div class="nq-empty">${networkLoaded ? '暂无监测目标' : '加载中'}</div>`}<div class="network-quality-targets">${targets}</div>`;
+    card.innerHTML = `<div class="network-quality-head"><h2>网络质量</h2><span class="sub">24 小时</span></div>${pingData.targets.length ? chart() : `<div class="nq-empty">${networkLoaded ? '暂无监测目标' : networkError ? '加载失败，正在重试' : '加载中'}</div>`}<div class="network-quality-targets">${targets}</div>`;
     card.querySelectorAll('[data-nq-target]').forEach(button => button.onclick = () => {
       const id = button.dataset.nqTarget;
       if (hiddenTargets.has(id)) hiddenTargets.delete(id); else hiddenTargets.add(id);
@@ -175,6 +176,7 @@
         if (!pingData.samples) pingData.samples = [];
         if (!pingData.summary24h) pingData.summary24h = {};
         networkFailureCount = 0;
+        networkError = false;
         networkRetryAt = 0;
         if (networkRetryTimer) { clearTimeout(networkRetryTimer); networkRetryTimer = 0; }
         networkNextRefreshAt = Date.now() + networkRefreshInterval;
@@ -188,6 +190,11 @@
         // Retry with backoff via a timer: nothing else polls anymore, so
         // the failed load has to schedule its own next attempt.
         networkFailureCount += 1;
+        networkError = true;
+        if (document.querySelector('#view .dashboard-grid')) {
+          const host = ensureNetworkHost();
+          if (host && !pingData.targets.length) renderNetwork(host);
+        }
         networkRetryAt = Date.now() + Math.min(30000, 2000 * (2 ** Math.min(networkFailureCount - 1, 4)));
         scheduleNetworkRetry();
       } finally {

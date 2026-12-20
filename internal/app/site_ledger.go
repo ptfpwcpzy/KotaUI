@@ -220,7 +220,7 @@ mistral|Mistral AI|||mistral.ai
 huggingface|Hugging Face|||huggingface.co,hf.co,hf.space
 cohere|Cohere|||cohere.com
 cursor|Cursor|||cursor.com,cursor-cdn.com,cursor.sh,cursorapi.com,cursorvm.com
-meta|Muse|meta.ai||muse.ai,metaaiusercontent.com,graph.facebook.com,b-graph.facebook.com,api.facebook.com,gateway.facebook.com,mqtt.facebook.com,edge-mqtt.facebook.com,mqtt-mini.facebook.com,edge-chat.facebook.com,rupload.facebook.com,meta.ai,meta.com,metaaivm.com
+meta|Muse|meta.ai||muse.ai,metaaiusercontent.com,graph.facebook.com,b-graph.facebook.com,api.facebook.com,gateway.facebook.com,mqtt.facebook.com,edge-mqtt.facebook.com,mqtt-mini.facebook.com,edge-chat.facebook.com,rupload.facebook.com,z-m-graph.facebook.com,star.facebook.com,edge.facebook.com,meta.ai,meta.com,metaaivm.com
 suno|Suno|||suno.com
 elevenlabs|ElevenLabs|||elevenlabs.io,elevenlabs.com
 replicate|Replicate|||replicate.com
@@ -1062,9 +1062,9 @@ func siteRowFor(key string, totals *siteTotals) siteRow {
 		return siteRow{Name: service.name, Domain: service.domain, Icon: service.icon, Bytes: totals.bytes(), Duration: totals.Duration}
 	}
 	if host, ok := strings.CutPrefix(key, "domain:"); ok {
-		return siteRow{Name: host, Domain: host, Icon: "un", Bytes: totals.bytes(), Duration: totals.Duration}
+		return siteRow{Name: host, Domain: "", Icon: "un", Bytes: totals.bytes(), Duration: totals.Duration}
 	}
-	return siteRow{Name: key, Domain: key, Icon: "un", Bytes: totals.bytes(), Duration: totals.Duration}
+	return siteRow{Name: key, Domain: "", Icon: "un", Bytes: totals.bytes(), Duration: totals.Duration}
 }
 
 // liveSiteIcons 查询核心 clash_api 的活动连接，去重后返回图标键：

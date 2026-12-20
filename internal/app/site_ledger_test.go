@@ -158,6 +158,8 @@ func TestMapSiteHost(t *testing.T) {
 		{"gateway.facebook.com", "meta", "Muse"},
 		{"mqtt-mini.facebook.com", "meta", "Muse"},
 		{"edge-chat.facebook.com", "meta", "Muse"},
+		{"z-m-graph.facebook.com", "meta", "Muse"},
+		{"star.facebook.com", "meta", "Muse"},
 		{"www.facebook.com", "facebook", "Facebook"},
 		{"m.facebook.com", "facebook", "Facebook"},
 		{"video.xx.fbcdn.net", "facebook", "Facebook"},
@@ -291,8 +293,8 @@ func TestBuildSiteRankingMerge(t *testing.T) {
 	if fb.Name != "Facebook" || fb.Bytes != 10 {
 		t.Errorf("facebook row = %+v, want Facebook/10", fb)
 	}
-	if priv.Name != "5224210.xyz" || priv.Domain != "5224210.xyz" || priv.Icon != "un" || priv.Bytes != 200 || priv.Duration != 12 {
-		t.Errorf("private row = %+v, want 5224210.xyz/5224210.xyz/un/200/12", priv)
+	if priv.Name != "5224210.xyz" || priv.Domain != "" || priv.Icon != "un" || priv.Bytes != 200 || priv.Duration != 12 {
+		t.Errorf("private row = %+v, want 5224210.xyz//un/200/12", priv)
 	}
 	if ranking.OtherCount != 0 || ranking.OtherBytes != 0 {
 		t.Errorf("other = %d/%d, want 0/0", ranking.OtherCount, ranking.OtherBytes)

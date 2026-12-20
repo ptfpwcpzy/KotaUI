@@ -1,6 +1,8 @@
 package app
 
 import (
+	"compress/gzip"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -81,5 +83,30 @@ func TestGzipAPIMiddleware(t *testing.T) {
 	gzipAPIMiddleware(next).ServeHTTP(rec2, req2)
 	if rec2.Header().Get("content-encoding") != "" {
 		t.Fatal("terminal must not be gzipped")
+	}
+}
+
+func TestGzipAPIMiddlewareNoDoubleCompress(t *testing.T) {
+	// network-quality handler 已自行 gzip，中间件不能再压一层。
+	payload := []byte(strings.Repeat(`{"targets":[]}`, 200))
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		w.Header().Set("content-encoding", "gzip")
+		w.WriteHeader(http.StatusOK)
+		gz := gzip.NewWriter(w)
+		_, _ = gz.Write(payload)
+		_ = gz.Close()
+	})
+	req := httptest.NewRequest("GET", "/api/network-quality", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	gzipAPIMiddleware(next).ServeHTTP(rec, req)
+	reader, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatalf("body is not single gzip: %v", err)
+	}
+	decoded, err := io.ReadAll(reader)
+	if err != nil || string(decoded) != string(payload) {
+		t.Fatalf("decoded mismatch err=%v len=%d want %d", err, len(decoded), len(payload))
 	}
 }
