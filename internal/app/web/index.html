@@ -159,14 +159,11 @@ h2{font-size:22px;font-weight:740;margin:0}
 .route-hop b{color:var(--ink)}
 .route-sub{color:var(--faint);font-size:12px}
 .arr{color:var(--faint)}
-.route-toggle{width:100%;display:flex;align-items:center;gap:10px;background:none;border:0;padding:2px 0;text-align:left;color:inherit;font-size:13px}
-.route-toggle .t{font-weight:650;color:var(--muted);letter-spacing:.06em;flex:none}
-.route-toggle .s{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.route-toggle .s b{color:var(--ink)}
-.route-toggle .chev{margin-left:auto;color:var(--faint);transition:transform .3s}
-.route-card.open .route-toggle .chev{transform:rotate(90deg)}
-.route-body{display:none;margin-top:12px}
-.route-card.open .route-body{display:block}
+.route-head{width:100%;display:flex;align-items:center;gap:10px;padding:2px 0;font-size:13px}
+.route-head .t{font-weight:650;color:var(--muted);letter-spacing:.06em;flex:none}
+.route-head .s{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.route-head .s b{color:var(--ink)}
+.route-body{margin-top:12px}
 .inbound-list,.client-list{display:grid;gap:0;background:var(--card);border:1px solid var(--line);border-radius:22px;box-shadow:0 10px 26px rgba(90,70,30,.08);overflow:hidden}
 .inbound-card,.client-card{background:none;border:0;border-radius:0;box-shadow:none;border-bottom:1px solid var(--line)}
 .inbound-card:last-child,.client-card:last-child{border-bottom:0}
@@ -243,10 +240,10 @@ h2{font-size:22px;font-weight:740;margin:0}
 .settings-rows{display:grid}
 .settings-rows label,.settings-form label{padding:6px 0}
 .maintenance-list{display:grid}
-.maintenance-item{display:flex;align-items:center;gap:10px;padding:13px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+.maintenance-item{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;padding:13px 0;border-top:1px solid var(--line)}
 .maintenance-item:first-child{border-top:0}
 .maintenance-item b{font-size:14px}
-.maintenance-state{color:var(--muted);font-size:12px}
+.maintenance-state{color:var(--muted);font-size:12px;min-width:0}.maintenance-state small{display:block;margin-top:4px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}.maintenance-item .item-actions{flex:none}
 .item-actions{display:flex;gap:7px;margin-left:auto;flex-wrap:wrap}
 .maintenance-update{background:var(--coral);border:1px solid var(--coral);color:#fff;border-radius:13px;padding:9px 14px;font-size:13px;font-weight:680}
 .maintenance-note{margin:8px 0 0}

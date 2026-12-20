@@ -40,3 +40,11 @@ func TestClientActiveIgnoresStalePeriodUsage(t *testing.T) {
 		t.Fatal("month must be judged in panel timezone")
 	}
 }
+
+// TestDefaultStateSiteDetailOff 锁住：新装各用户流量详情默认关闭，
+// 手动打开后才生效；已有 state 里开着的不受默认值影响。
+func TestDefaultStateSiteDetailOff(t *testing.T) {
+	if DefaultState("example.test").Settings.SiteDetailEnabled {
+		t.Fatal("新装默认应关闭各用户流量详情")
+	}
+}

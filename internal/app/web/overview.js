@@ -309,7 +309,7 @@
       return;
     }
     const total = Number(hops[hops.length - 1].ms) || 0;
-    const head = `<button type="button" class="route-toggle" onclick="this.closest('.route-card').classList.toggle('open')"><span class="t">回程路由</span><span class="s"><b>${hops.length - 1} 跳</b> · 往返 <b>${total.toFixed(0)} ms</b></span><span class="chev">›</span></button><div class="route-body">`;
+    const head = `<div class="route-head"><span class="t">回程路由</span><span class="s"><b>${hops.length - 1} 跳</b> · 往返 <b>${total.toFixed(0)} ms</b></span></div><div class="route-body">`;
     // 地图只画能定位的跳；少于 2 个点就只显示箭头串。
     const mapHops = hops.filter(h => h.lat && h.lon);
     let map = '';
