@@ -79,6 +79,7 @@ jobs:
   # 有已知未决漏洞会长期红，但成品只从过了格式/vet/测试的代码出。
   build:
     name: build (${{ matrix.arch }})
+    needs: check
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     strategy:
@@ -163,16 +164,28 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           tag="build-$GITHUB_SHA"
+          head_sha=$(gh api "repos/$GH_REPO/commits/main" --jq .sha 2>/dev/null || true)
+          if [ "$head_sha" = "$GITHUB_SHA" ]; then
+            latest_flag='--latest=true'
+          else
+            latest_flag='--latest=false'
+            echo "::warning::main HEAD 已推进到 ${head_sha:-未知}，本 build ($GITHUB_SHA) 以非 latest 发布。"
+          fi
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" assets/* --clobber
+            if [ "$latest_flag" = '--latest=false' ]; then
+              gh release edit "$tag" --latest=false
+            fi
           else
-            gh release create "$tag" assets/* \
+            gh release create "$tag" assets/* "$latest_flag" \
               --title "KotaUI $GITHUB_SHA" \
               --notes "CI 预编译成品（commit $GITHUB_SHA）。install.sh / kota update 自动下载校验，一般不用手动下。"
           fi
-          # 旧成品只留最近 5 个，避免 Release 无限堆积。
-          gh release list --limit 100 --json tagName,createdAt \
-            --jq '[.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse | .[5:][] | .tagName' \
-            | while read -r old; do
-                [ -n "$old" ] && gh release delete "$old" --yes --cleanup-tag || true
-              done
+          if [ "$latest_flag" = '--latest=true' ]; then
+            # 旧成品只留最近 5 个，避免 Release 无限堆积。
+            gh release list --limit 100 --json tagName,createdAt \
+              --jq '[.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse | .[5:][] | .tagName' \
+              | while read -r old; do
+                  [ -n "$old" ] && gh release delete "$old" --yes --cleanup-tag || true
+                done
+          fi
