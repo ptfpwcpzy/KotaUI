@@ -56,6 +56,11 @@ func (a *App) initialRelayRuleSetMarker() string {
 // 每 4 拍（60 秒）盯一次中转规则集标记，每 8 拍（120 秒）测一次速；两者的拍次
 // 错开，互不撞到同一拍。测速单独起 goroutine 跑（带重叠保护），不阻塞流量同步。
 func (a *App) backgroundSchedulerLoop() {
+	// 启动先探测清理上次进程残留的 tc 限速规则（面板被杀/重启时
+	// applied 记忆丢失，残留规则会一直限速且没人拆）。
+	if err := a.shaper.CleanupStale(); err != nil {
+		log.Printf("清理残留限速规则失败：%v", err)
+	}
 	relayApplied := a.initialRelayRuleSetMarker()
 	a.syncTrafficStep()
 	a.dispatchPingChecks()
@@ -115,6 +120,8 @@ func (a *App) relayRuleSetWatchStep(applied string) string {
 	}
 	marker := strings.TrimSpace(string(body))
 	return applyRelayRuleSetMarker(applied, marker, func() error {
+		a.mutateMu.Lock()
+		defer a.mutateMu.Unlock()
 		if err := writeAndValidateConfig(a.store.Snapshot(), a.runtime); err != nil {
 			return err
 		}

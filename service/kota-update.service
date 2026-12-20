@@ -5,6 +5,7 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+UMask=0077
 # 不灌 runtime.env：更新脚本自己读配置，密码哈希不进更新进程环境。
 Environment=HOME=/root
 ExecStart=/usr/local/lib/kotaui/kotaui-update-run

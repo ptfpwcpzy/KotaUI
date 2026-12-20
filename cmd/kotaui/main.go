@@ -131,6 +131,16 @@ func resolveAdminPassword(runtimeEnvPath string, values map[string]string) (stri
 	fileHash := values["KOTAUI_ADMIN_PASSWORD_HASH"]
 	filePlain := values["KOTAUI_ADMIN_PASSWORD"]
 
+	// 显式新 env（与文件值不同）无效时 fail-closed：不能静默回落
+	// 旧密码，否则改密码的人以为已生效、实际旧密码还能登。
+	// env 与文件相同视为 systemd EnvironmentFile 灌入，不算显式。
+	if envHash != "" && envHash != fileHash && !app.IsAdminPasswordHash(envHash) {
+		return "", fmt.Errorf("KOTAUI_ADMIN_PASSWORD_HASH 格式无效")
+	}
+	if envPlain != "" && envPlain != filePlain && !validAdminPlainPassword(envPlain) {
+		return "", fmt.Errorf("管理员密码至少需要 6 个字符，且不能使用默认密码")
+	}
+
 	// 旧版迁移写出的哈希行没加引号，hash 里的 $600000 会被 shell
 	// source 时当成位置参数，kota 菜单直接报错。启动时先自愈成
 	// 单引号写法，不依赖 kota 脚本；失败只记日志，不阻止启动。
@@ -165,9 +175,9 @@ func resolveAdminPassword(runtimeEnvPath string, values map[string]string) (stri
 
 	explicitHash := envHash != "" && envHash != fileHash
 	explicitPlain := envPlain != "" && envPlain != filePlain
-	// 按优先级逐个候选校验，取第一个合法的。OpenRC 旧 runtime.env
-	// 自愈后 env 里可能还留着旧的无效哈希/明文，而文件里已是迁移后
-	// 的有效值：以文件为准，不能拿 env 的坏值退出。
+	// 按优先级逐个候选校验，取第一个合法的。显式新 env 的有效性
+	// 已在上面 fail-closed 校验；这里的回落只处理 env 与文件相同
+	// （EnvironmentFile 灌入）且文件自愈迁移的情形。
 	type candidate struct {
 		value    string
 		fromHash bool

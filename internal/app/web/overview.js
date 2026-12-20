@@ -5,6 +5,7 @@
   const colors = ['#e85d3d', '#2e9e6b', '#3569ee', '#e9a13b', '#765fe8', '#4aa8c4'];
   const networkRefreshInterval = 2 * 60 * 1000;
   const hiddenTargets = new Set();
+  const timeoutSignal = (ms) => (typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined);
   let pingData = { targets: [], samples: [] };
   let networkLoaded = false;
   let networkLoadPromise = null;
@@ -83,12 +84,12 @@
     for (let index = 0; index <= 4; index += 1) {
       const yy = top + innerH * index / 4;
       const value = (yMax * (4 - index) / 4).toFixed(0);
-      svg += `<line x1="${left}" x2="${width - right}" y1="${yy}" y2="${yy}" stroke="#eee3cd"/><text x="${left - 6}" y="${yy + 4}" text-anchor="end" fill="#a39a89" font-size="11">${value}</text>`;
+      svg += `<line x1="${left}" x2="${width - right}" y1="${yy}" y2="${yy}" stroke="#eee3cd"/><text x="${left - 6}" y="${yy + 4}" text-anchor="end" fill="#756c5e" font-size="11">${value}</text>`;
     }
     [0, .5, 1].forEach(position => {
       const xx = left + innerW * position;
       const date = new Date(start + (now - start) * position);
-      svg += `<text x="${xx}" y="${height - 10}" text-anchor="${position === 0 ? 'start' : position === 1 ? 'end' : 'middle'}" fill="#a39a89" font-size="11">${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}</text>`;
+      svg += `<text x="${xx}" y="${height - 10}" text-anchor="${position === 0 ? 'start' : position === 1 ? 'end' : 'middle'}" fill="#756c5e" font-size="11">${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}</text>`;
     });
     pingData.targets.forEach((target, index) => {
       if (hiddenTargets.has(target.id)) return;
@@ -392,7 +393,7 @@
     card.innerHTML = `<div class="section-head"><h2>回程路由</h2></div><div class="sub">正在探测路由…</div>`;
     routeLoading = true;
     try {
-      const response = await fetch('/api/route', { credentials: 'same-origin', cache: 'no-store' });
+      const response = await fetch('/api/route', { credentials: 'same-origin', cache: 'no-store', signal: timeoutSignal(20000) });
       const data = await response.json();
       if (!response.ok || data.error) throw new Error(data.error || ('探测失败：' + response.status));
       routeData = data;
@@ -432,7 +433,7 @@
       if (submitButton?.disabled) return;
       if (submitButton) submitButton.disabled = true;
       try {
-        const response = await fetch('/api/network-quality/targets', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
+        const response = await fetch('/api/network-quality/targets', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data), signal: timeoutSignal(20000) });
         const text = await response.text();
         let body = {};
         try { body = text ? JSON.parse(text) : {}; } catch {}
@@ -446,7 +447,7 @@
 
   async function loadTargetList(card) {
     try {
-      const response = await fetch('/api/network-quality', { credentials: 'same-origin' });
+      const response = await fetch('/api/network-quality', { credentials: 'same-origin', signal: timeoutSignal(15000) });
       if (!response.ok) throw new Error('监测目标读取失败');
       const data = await response.json();
       const list = card.querySelector('#ping-target-list');
@@ -455,7 +456,7 @@
       list.querySelectorAll('[data-delete-ping]').forEach(button => button.onclick = async () => {
         if (!confirm('确定删除这个监测目标及其历史数据吗？')) return;
         try {
-          const response = await fetch('/api/network-quality/targets/' + encodeURIComponent(button.dataset.deletePing), { method: 'DELETE' });
+          const response = await fetch('/api/network-quality/targets/' + encodeURIComponent(button.dataset.deletePing), { method: 'DELETE', signal: timeoutSignal(20000) });
           if (!response.ok) {
             const text = await response.text();
             let body = {};

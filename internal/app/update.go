@@ -8,14 +8,36 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+// lastUpdateRunID 保证 runID 单调递增不重复（脚本只认数字 runId）。
+var lastUpdateRunID atomic.Int64
+
+func nextUpdateRunID() string {
+	for {
+		now := time.Now().UnixNano()
+		last := lastUpdateRunID.Load()
+		next := now
+		if next <= last {
+			next = last + 1
+		}
+		if lastUpdateRunID.CompareAndSwap(last, next) {
+			return strconv.FormatInt(next, 10)
+		}
+	}
+}
 
 func (a *App) updatePanel(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w)
 		return
 	}
+	// 与配置变更共用统一锁到更新任务启动为止：不能在配置提交/
+	// 回滚中途启动更新，也不能让配置变更插进更新启动窗口。
+	a.mutateMu.Lock()
+	defer a.mutateMu.Unlock()
 	if progress := a.readUpdateProgressDetail(); progress.State == "running" && !a.updateIsRunning() {
 		a.finishUpdateForRun(progress.RunID, "failed", "上一更新任务未完成或已停止，请查看更新日志后重新尝试。")
 	}
@@ -23,7 +45,7 @@ func (a *App) updatePanel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "更新任务正在执行，请稍候"})
 		return
 	}
-	runID := strconv.FormatInt(time.Now().UnixNano(), 10)
+	runID := nextUpdateRunID()
 	a.updateMu.Lock()
 	if a.updateRunning {
 		a.updateMu.Unlock()
@@ -58,7 +80,7 @@ func (a *App) updatePanel(w http.ResponseWriter, r *http.Request) {
 			serverError(w, errors.New("无法启动独立更新服务："+strings.TrimSpace(string(output))))
 			return
 		}
-		a.setUpdateMessage("更新服务已启动，正在等待任务上报阶段进度…")
+		a.setUpdateMessageForRun(runID, "更新服务已启动，正在等待任务上报阶段进度…")
 		writeJSON(w, http.StatusAccepted, map[string]string{"runId": runID, "message": "更新任务已接受，正在后台下载和构建。"})
 		return
 	}
@@ -80,7 +102,7 @@ func (a *App) updatePanel(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	a.setUpdateMessage("正在下载、构建并替换面板与核心，请勿关闭页面。")
+	a.setUpdateMessageForRun(runID, "正在下载、构建并替换面板与核心，请勿关闭页面。")
 	go func() {
 		err := cmd.Wait()
 		_ = logFile.Close()
@@ -115,6 +137,15 @@ func (a *App) updateStatus(w http.ResponseWriter, r *http.Request) {
 		progress.Message = "更新服务启动后未上报进度，请查看更新日志后重新尝试。"
 	}
 	a.updateMu.Lock()
+	// 文件里是旧轮次的状态、内存里已有新一轮在跑时，旧状态不能
+	// 覆盖新轮次（否则新更新会被误报完成、标志被清掉）。
+	staleProgress := progress.RunID != "" && a.updateRunID != "" && progress.RunID != a.updateRunID && a.updateRunning
+	if staleProgress {
+		running, message, runID := a.updateRunning, a.updateMessage, a.updateRunID
+		a.updateMu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"running": running, "state": "running", "runId": runID, "message": message, "updatedAt": progress.UpdatedAt})
+		return
+	}
 	switch progress.State {
 	case "running":
 		a.updateRunning = true
@@ -155,21 +186,32 @@ func (a *App) readUpdateProgressDetail() taskProgress {
 	return readTaskProgress(a.updateStatePath())
 }
 
-func (a *App) setUpdateMessage(message string) {
+// setUpdateMessageForRun 只更新本轮次的消息，旧轮次的迟到回调
+// 不能覆盖新轮次状态。
+func (a *App) setUpdateMessageForRun(runID, message string) {
 	a.updateMu.Lock()
+	defer a.updateMu.Unlock()
+	if runID != "" && a.updateRunID != "" && runID != a.updateRunID {
+		return
+	}
 	a.updateMessage = message
-	a.updateMu.Unlock()
 }
 
 func (a *App) finishUpdateForRun(runID, state, message string) {
-	_ = a.writeUpdateProgressForRun(runID, state, message)
 	a.updateMu.Lock()
+	// 旧轮次迟到的完成回调（上一轮 goroutine/请求）不能写状态
+	// 文件、不能清掉新轮次的运行标志。
+	if runID != "" && a.updateRunID != "" && runID != a.updateRunID && a.updateRunning {
+		a.updateMu.Unlock()
+		return
+	}
 	a.updateRunning = false
 	if runID != "" {
 		a.updateRunID = runID
 	}
 	a.updateMessage = message
 	a.updateMu.Unlock()
+	_ = a.writeUpdateProgressForRun(runID, state, message)
 }
 
 func (a *App) updateIsRunning() bool {

@@ -59,6 +59,9 @@ type App struct {
 	sniProbe            sniProbeFunc
 	loginMu             sync.Mutex
 	loginFails          map[string]loginAttempt
+	loginInflight       int // 全局在途登录校验数（防分布式 PBKDF2 耗 CPU）
+	subMu               sync.Mutex
+	subHits             map[string]*subscriptionHit
 	sessionMu           sync.Mutex
 	revokedSessions     map[string]int64 // 失效会话的哈希 -> 原到期时间（unix）
 	restartCore         func() error     // 测试注入用；nil 时走真实核心重启
@@ -130,7 +133,7 @@ func New(runtime config.Runtime) (*App, error) {
 	// Keep the monotonic clock reading from time.Now(); converting to UTC strips
 	// it, which would make panel uptime jump when the system wall clock changes.
 	now := time.Now()
-	return &App{runtime: runtime, store: s, key: key, trafficSyncInterval: 15 * time.Second, pings: newPingManager(runtime.DataDir), startedAt: now, sniProbe: probeSNI, loginFails: map[string]loginAttempt{}, revokedSessions: revokedSessions, shaper: newTrafficShaper()}, nil
+	return &App{runtime: runtime, store: s, key: key, trafficSyncInterval: 15 * time.Second, pings: newPingManager(runtime.DataDir), startedAt: now, sniProbe: probeSNI, loginFails: map[string]loginAttempt{}, subHits: map[string]*subscriptionHit{}, revokedSessions: revokedSessions, shaper: newTrafficShaper()}, nil
 }
 
 // validateRuntimePorts 校验面板/订阅/统计/clash 四个端口互不冲突：
@@ -181,6 +184,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("/api/settings", a.auth(a.settings))
 	mux.HandleFunc("/api/settings/apply-status", a.auth(a.settingsApplyStatusHandler))
 	mux.HandleFunc("/api/settings/relay-password", a.auth(a.relayPassword))
+	mux.HandleFunc("/api/settings/relay-password/rotate", a.auth(a.rotateRelayPassword))
 	mux.HandleFunc("/api/reality/test", a.auth(a.sniTest))
 	mux.HandleFunc("/api/reality/test-all", a.auth(a.sniTestAll))
 	mux.HandleFunc("/api/services/", a.auth(a.serviceAction))

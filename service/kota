@@ -17,36 +17,119 @@ prepare_go_cache() {
 }
 
 # 安装路径固定，不提供自定义入口；环境和旧 runtime.env 里的旧
-# 路径变量一律忽略（source 后还会归一化导出值，不带偏子进程）。
+# 路径变量一律忽略，不带偏子进程。
 DATA_DIR=/var/lib/kotaui
 PREFIX=/opt/kotaui
 BIN_DIR=/usr/local/bin
-GO_BIN=${KOTAUI_GO_BIN:-go}
+_kota_go_bin_env=${KOTAUI_GO_BIN:-go}
 RUNTIME_ENV="$DATA_DIR/runtime.env"
 export GIT_TERMINAL_PROMPT=0
 [ "$(id -u)" -eq 0 ] || { printf '%s\n' 'kota 必须以 root 身份运行。' >&2; exit 1; }
 [ -r "$RUNTIME_ENV" ] || { printf '%s\n' '未发现 KotaUI 运行配置。' >&2; exit 1; }
-# source 时关 set -u：旧版未加引号的哈希行含 $600000，set -u 下
-# source 直接报错退出，菜单都进不去（面板启动时虽会自愈引号，
-# 面板起不来时主人正是靠 kota 菜单救急）。内部路径变量先存后恢复，
-# runtime.env 里同名行不能改掉脚本自己的 PREFIX/DATA_DIR 等。
-_kota_data_dir=$DATA_DIR; _kota_prefix=$PREFIX; _kota_bin_dir=$BIN_DIR
-_kota_runtime_env=$RUNTIME_ENV; _kota_go_bin=$GO_BIN
-set -a; set +u; . "$RUNTIME_ENV"; set -u; set +a
-DATA_DIR=$_kota_data_dir; PREFIX=$_kota_prefix; BIN_DIR=$_kota_bin_dir
-RUNTIME_ENV=$_kota_runtime_env
-# 旧 runtime.env 里的路径变量不能带偏子进程（续签/更新/面板）：
-# 导出值统一归一化到固定路径。
+
+# runtime.env 在面板可写的数据目录里，绝不能被 root 脚本 source
+# 执行：只按白名单键逐行解析键值，值里的 $(...)、反引号、$变量
+# 一律当普通文字。兼容既有格式：单引号（sq 转义）、双引号、
+# 未加引号（旧哈希含 $600000）、export 前缀、等号两侧空格、
+# 行尾注释；不在白名单的键直接忽略。
+_re_cr=$(printf '\r')
+runtime_env_unquote(){
+  reu_raw=$1; reu_value=''
+  while case $reu_raw in ' '*|'	'*) true;; *) false;; esac; do reu_raw=${reu_raw#?}; done
+  while [ -n "$reu_raw" ]; do
+    case $reu_raw in
+      ' '*|'	'*) break;;
+      "'"*)
+        reu_raw=${reu_raw#?}
+        case $reu_raw in
+          *"'"*) reu_value=$reu_value${reu_raw%%"'"*}; reu_raw=${reu_raw#*"'"};;
+          *) reu_value=$reu_value$reu_raw; reu_raw='';;
+        esac;;
+      '"'*)
+        reu_raw=${reu_raw#?}
+        while [ -n "$reu_raw" ]; do
+          case $reu_raw in
+            '"'*) reu_raw=${reu_raw#?}; break;;
+            '\'*)
+              reu_rest=${reu_raw#?}
+              case $reu_rest in
+                '"'|'\'|'$'|'`') reu_value=$reu_value${reu_rest%"${reu_rest#?}"}; reu_raw=${reu_rest#?};;
+                '') reu_value="$reu_value\\"; reu_raw='';;
+                *) reu_value="$reu_value\\"; reu_raw=$reu_rest;;
+              esac;;
+            *) reu_rest=${reu_raw#?}; reu_value=$reu_value${reu_raw%"$reu_rest"}; reu_raw=$reu_rest;;
+          esac
+        done;;
+      '\'*)
+        reu_rest=${reu_raw#?}
+        if [ -n "$reu_rest" ]; then reu_value=$reu_value${reu_rest%"${reu_rest#?}"}; reu_raw=${reu_rest#?}; else reu_raw=''; fi;;
+      *) reu_rest=${reu_raw#?}; reu_value=$reu_value${reu_raw%"$reu_rest"}; reu_raw=$reu_rest;;
+    esac
+  done
+}
+load_runtime_env(){
+  [ -r "$1" ] || return 1
+  while IFS= read -r lre_line || [ -n "$lre_line" ]; do
+    lre_line=${lre_line%"$_re_cr"}
+    lre_line=$(printf '%s' "$lre_line" | sed 's/^[[:space:]]*//')
+    case $lre_line in ''|'#'*) continue;; esac
+    case $lre_line in 'export '*) lre_line=${lre_line#export }; lre_line=$(printf '%s' "$lre_line" | sed 's/^[[:space:]]*//');; esac
+    case $lre_line in *=*) ;; *) continue;; esac
+    lre_key=${lre_line%%=*}; lre_raw=${lre_line#*=}
+    lre_key=$(printf '%s' "$lre_key" | sed 's/[[:space:]]*$//')
+    case $lre_key in KOTAUI_DOMAIN|KOTAUI_PANEL_PORT|KOTAUI_PANEL_PATH|KOTAUI_SUBSCRIPTION_PORT|KOTAUI_ADMIN_USER|KOTAUI_ADMIN_PASSWORD|KOTAUI_ADMIN_PASSWORD_HASH|KOTAUI_TLS_CERT|KOTAUI_CERT_TYPE|KOTAUI_CERT_OWNED|KOTAUI_CERTBOT_BIN|KOTAUI_GO_BIN) ;; *) continue;; esac
+    runtime_env_unquote "$lre_raw"
+    case $lre_key in
+      KOTAUI_DOMAIN) KOTAUI_DOMAIN=$reu_value;;
+      KOTAUI_PANEL_PORT) KOTAUI_PANEL_PORT=$reu_value;;
+      KOTAUI_PANEL_PATH) KOTAUI_PANEL_PATH=$reu_value;;
+      KOTAUI_SUBSCRIPTION_PORT) KOTAUI_SUBSCRIPTION_PORT=$reu_value;;
+      KOTAUI_ADMIN_USER) KOTAUI_ADMIN_USER=$reu_value;;
+      KOTAUI_ADMIN_PASSWORD) KOTAUI_ADMIN_PASSWORD=$reu_value;;
+      KOTAUI_ADMIN_PASSWORD_HASH) KOTAUI_ADMIN_PASSWORD_HASH=$reu_value;;
+      KOTAUI_TLS_CERT) KOTAUI_TLS_CERT=$reu_value;;
+      KOTAUI_CERT_TYPE) KOTAUI_CERT_TYPE=$reu_value;;
+      KOTAUI_CERT_OWNED) KOTAUI_CERT_OWNED=$reu_value;;
+      KOTAUI_CERTBOT_BIN) KOTAUI_CERTBOT_BIN=$reu_value;;
+      KOTAUI_GO_BIN) KOTAUI_GO_BIN=$reu_value;;
+    esac
+  done < "$1"
+}
+
+KOTAUI_DOMAIN=''; KOTAUI_PANEL_PORT=''; KOTAUI_PANEL_PATH=''
+KOTAUI_SUBSCRIPTION_PORT=''; KOTAUI_ADMIN_USER=''
+KOTAUI_ADMIN_PASSWORD=''; KOTAUI_ADMIN_PASSWORD_HASH=''
+KOTAUI_TLS_CERT="$DATA_DIR/certs/fullchain.pem"
+KOTAUI_CERT_TYPE=''; KOTAUI_CERT_OWNED=''; KOTAUI_CERTBOT_BIN=''
+KOTAUI_GO_BIN=''
+load_runtime_env "$RUNTIME_ENV" || { printf '%s\n' '读取 KotaUI 运行配置失败。' >&2; exit 1; }
+# 只导出固定路径给子进程；runtime.env 的其余值不进环境，
+# 密码/哈希只记是否已设置，不导出给 git、编译器、certbot 等。
 KOTAUI_DATA_DIR=$DATA_DIR
 KOTAUI_RUNTIME_ENV=$RUNTIME_ENV
+export KOTAUI_DATA_DIR KOTAUI_RUNTIME_ENV
 unset KOTAUI_PREFIX KOTAUI_BIN_DIR
-GO_BIN=${KOTAUI_GO_BIN:-$_kota_go_bin}
-unset _kota_data_dir _kota_prefix _kota_bin_dir _kota_runtime_env _kota_go_bin
-# 管理员密码/哈希只记是否已设置，不留在环境里导出给 git、编译器、
-# certbot hook 等子进程。
 ADMIN_PASSWORD_SET=0
-if [ -n "${KOTAUI_ADMIN_PASSWORD_HASH:-}" ] || [ -n "${KOTAUI_ADMIN_PASSWORD:-}" ]; then ADMIN_PASSWORD_SET=1; fi
+if [ -n "$KOTAUI_ADMIN_PASSWORD_HASH" ] || [ -n "$KOTAUI_ADMIN_PASSWORD" ]; then ADMIN_PASSWORD_SET=1; fi
 unset KOTAUI_ADMIN_PASSWORD KOTAUI_ADMIN_PASSWORD_HASH
+# runtime.env 里会被 root 执行的路径只认固定/系统位置：面板可写
+# 文件把 GO_BIN/Certbot 指向数据目录里的脚本时一律回落默认值。
+GO_BIN=${KOTAUI_GO_BIN:-$_kota_go_bin_env}
+unset KOTAUI_GO_BIN _kota_go_bin_env
+case "$GO_BIN" in
+  go) ;;
+  */bin/go)
+    case "$GO_BIN" in "$DATA_DIR"/*|/tmp/*|/var/tmp/*|/home/*) GO_BIN=go;; esac;;
+  *) GO_BIN=go;;
+esac
+case "$KOTAUI_CERTBOT_BIN" in
+  certbot|/usr/bin/certbot|/usr/local/bin/certbot|"$PREFIX"/certbot-venv/bin/certbot) ;;
+  *) KOTAUI_CERTBOT_BIN='';;
+esac
+case "$KOTAUI_TLS_CERT" in
+  "$DATA_DIR"/certs/fullchain.pem|/etc/letsencrypt/live/*/fullchain.pem) ;;
+  *) KOTAUI_TLS_CERT="$DATA_DIR/certs/fullchain.pem";;
+esac
 INTERACTIVE=0
 
 # ---------- 颜色（与安装器一致，非终端自动降级） ----------
@@ -172,6 +255,27 @@ install_file(){
   if install -m "$1" "$2" "$if_tmp"; then mv -f "$if_tmp" "$3"; else rm -f "$if_tmp"; return 1; fi
 }
 
+# OpenRC 面板/核心日志轮转（systemd 走 journald 不需要）。
+# copytruncate 不换 inode，supervise-daemon 继续写同一文件；
+# 系统没装 logrotate 时这份配置只是闲置，autoupdate 还会兜底截断。
+write_logrotate_config(){
+  install -d -m 755 /etc/logrotate.d || return 1
+  lr_tmp="/etc/logrotate.d/.kotaui.tmp.$$"
+  cat > "$lr_tmp" <<'EOF'
+/var/log/kotaui.log /var/log/kotaui-singbox.log {
+    daily
+    rotate 7
+    compress
+    missingok
+    notifempty
+    copytruncate
+    su root root
+    create 600 root root
+}
+EOF
+  chmod 644 "$lr_tmp" && mv -f "$lr_tmp" /etc/logrotate.d/kotaui || { rm -f "$lr_tmp"; return 1; }
+}
+
 # 原子重写 runtime.env 里一个键：值经 ENVIRON 传给 awk（不经 -v 的
 # 反斜杠转义），单引号转义后写出；重复键只保留一行，缺失时追加，
 # 原文件末尾没有换行也不会拼坏最后一行。临时文件先以 600 建好，
@@ -190,7 +294,8 @@ rewrite_runtime_var(){
 # 竞写、续签 hook 中途重启服务、卸载删一半更新又装回来），这些
 # 操作先非阻塞抢同一把锁，抢不到就拒绝。锁 fd 为 9，调用方给
 # 子进程关掉 fd 9，避免 OpenRC 拉起的守护进程继承锁 fd 后
-# 锁永远不释放。
+# 锁永远不释放。返回 0 拿到锁、1 有人在用、2 锁不可用；
+# 锁不可用（没 flock/锁文件打不开）绝不无锁继续，调用方拒绝操作。
 update_lock_held=0
 # 注意 exec 重定向写法：exec 9>&- 2>/dev/null 会把当前 shell 的
 # stderr 永久重定向到 /dev/null（之后所有报错都看不见），必须用
@@ -198,11 +303,13 @@ update_lock_held=0
 acquire_update_lock(){
   update_lock_held=0
   if ! command -v flock >/dev/null 2>&1; then
-    # 锁失效不能静默：明确警告，更新时 ensure_flock 会尝试补装。
-    printf '%s\n' '警告：未找到 flock，更新互斥锁未生效，请安装 flock（Alpine）或 util-linux（Debian/Ubuntu）。' >&2
-    return 0
+    printf '%s\n' '未找到 flock，更新互斥锁不可用，请安装 flock（Alpine）或 util-linux（Debian/Ubuntu）后重试。' >&2
+    return 2
   fi
-  { exec 9>"$DATA_DIR/update.lock"; } 2>/dev/null || return 0
+  if ! { exec 9>"$DATA_DIR/update.lock"; } 2>/dev/null; then
+    printf '无法打开更新锁文件：%s/update.lock\n' "$DATA_DIR" >&2
+    return 2
+  fi
   if ! flock -n 9 2>/dev/null; then
     { exec 9>&-; } 2>/dev/null || true
     return 1
@@ -215,8 +322,8 @@ release_update_lock(){
 }
 
 # 已部署机器可能没装 flock（旧版安装依赖里没有）：更新时尝试补装，
-# 装上后后续更新/续签的互斥锁才真正生效。补装失败只警告不挡更新
-# 本身，但绝不静默——警告会进更新日志/终端。
+# 装上后后续更新/续签的互斥锁才真正生效。补装失败返回非零，
+# 调用方拒绝无锁更新，绝不静默继续。
 ensure_flock(){
   command -v flock >/dev/null 2>&1 && return 0
   printf '%s\n' '未找到 flock，正在尝试补装（更新/续签互斥锁依赖）…'
@@ -230,10 +337,10 @@ ensure_flock(){
   esac
   if command -v flock >/dev/null 2>&1; then
     printf '%s\n' 'flock 已补装，互斥锁恢复生效。'
-  else
-    printf '%s\n' '警告：flock 补装失败，互斥锁仍未生效，请手动安装 flock（Alpine）或 util-linux（Debian/Ubuntu）。' >&2
+    return 0
   fi
-  return 0
+  printf '%s\n' 'flock 补装失败，互斥锁不可用，请手动安装 flock（Alpine）或 util-linux（Debian/Ubuntu）。' >&2
+  return 1
 }
 
 # 带超时的命令执行：有 timeout 命令就用它；没有（部分 BusyBox 构建）
@@ -442,8 +549,11 @@ change_admin_login(){
   printf '  确认修改？[y/N]： '; IFS= read -r answer || true
   case "$answer" in y|Y) ;; *) printf '  已取消。\n'; pause; return 0;; esac
   # 确认后才拿更新锁，不在主人输入期间占着锁挡自动更新。
-  if ! acquire_update_lock; then
+  lock_rc=0; acquire_update_lock || lock_rc=$?
+  if [ "$lock_rc" = 1 ]; then
     printf '  正在更新，请等更新完成后再改账号密码。\n' >&2; pause; return 0
+  elif [ "$lock_rc" != 0 ]; then
+    printf '  更新锁不可用，未修改账号密码。\n' >&2; pause; return 0
   fi
   # 改密码先生成哈希；失败就中止、保留原配置，不回落写明文。
   new_hash=''
@@ -517,7 +627,8 @@ health(){
   result=0
   curl -kfsS --max-time 3 "https://127.0.0.1:${KOTAUI_PANEL_PORT:-}/health" >/dev/null 2>&1 || curl -fsS --max-time 3 "http://127.0.0.1:${KOTAUI_PANEL_PORT:-}/health" >/dev/null 2>&1 || result=1
   curl -ksS --max-time 3 -o /dev/null "https://127.0.0.1:${KOTAUI_SUBSCRIPTION_PORT:-1109}/__health_probe" || result=1
-  "${KOTAUI_SINGBOX_BIN:-}" check -c "${KOTAUI_SINGBOX_CONFIG:-}" >/dev/null 2>&1 || result=1
+  # 核心路径固定：runtime.env 在面板可写目录，不能决定 root 执行哪个程序。
+  "$PREFIX/sing-box-v2ray" check -c "$DATA_DIR/sing-box/config.json" >/dev/null 2>&1 || result=1
   [ "$result" -eq 0 ] && printf '健康检查通过。\n' || printf '健康检查失败，请查看服务日志。\n' >&2
   pause
   return "$result"
@@ -541,12 +652,16 @@ logs(){
 }
 
 renew(){
-  if ! acquire_update_lock; then
+  lock_rc=0; acquire_update_lock || lock_rc=$?
+  if [ "$lock_rc" = 1 ]; then
     printf '正在更新，请等更新完成后再续签。\n' >&2; pause; return 0
+  elif [ "$lock_rc" != 0 ]; then
+    printf '更新锁不可用，未续签。\n' >&2; pause; return 0
   fi
   # 子进程关掉锁 fd 9：续签 hook 会重启服务，OpenRC 守护进程
-  # 继承锁 fd 会让更新锁永远不释放。锁由本进程持有到续签结束。
-  ( exec 9>&-; "$BIN_DIR/kota-cert-renew" ) || true
+  # 继承锁 fd 会让更新锁永远不释放。锁由本进程持有到续签结束，
+  # 用环境标记告诉续签脚本更新锁已由父进程持有、不要重复抢。
+  ( exec 9>&-; KOTAUI_UPDATE_LOCK_HELD=1 "$BIN_DIR/kota-cert-renew" ) || true
   release_update_lock
   pause
 }
@@ -572,8 +687,16 @@ update(){
     IFS= read -r answer || true
     case "$answer" in y|Y) ;; *) printf '已取消更新。\n'; return 0;; esac
   fi
-  if ! acquire_update_lock; then
+  # 旧安装可能没 flock：先尝试补装，装不上就拒绝无锁更新。
+  if ! command -v flock >/dev/null 2>&1; then
+    ensure_flock || { printf '更新锁不可用，本次更新取消。\n' >&2; return 1; }
+  fi
+  lock_rc=0; acquire_update_lock || lock_rc=$?
+  if [ "$lock_rc" = 1 ]; then
     printf '检测到已有更新任务在运行，本次取消。\n' >&2
+    return 1
+  elif [ "$lock_rc" != 0 ]; then
+    printf '更新锁不可用，本次更新取消。\n' >&2
     return 1
   fi
   # do_update 放后台子进程 + wait：子进程内显式 set -e，回滚 trap 照常触发；
@@ -767,6 +890,7 @@ make_update_backup(){
     backup_file /etc/periodic/daily/kota-cert-renew || return 1
     backup_file /etc/periodic/daily/kota-autoupdate || return 1
     backup_file /etc/periodic/6hourly/kota-cert-renew || return 1
+    backup_file /etc/logrotate.d/kotaui || return 1
   fi
 }
 
@@ -1010,6 +1134,12 @@ do_update(){
   fi
   rewrite_runtime_var "$RUNTIME_ENV" KOTAUI_SINGBOX_BIN "$PREFIX/sing-box-v2ray"
   rewrite_runtime_var "$RUNTIME_ENV" KOTAUI_GO_BIN "$GO_BIN"
+  # 数据目录与日志权限统一收紧（旧安装可能是 755/644）。
+  install -d -m 700 "$DATA_DIR" "$DATA_DIR/sing-box" "$DATA_DIR/certs" 2>/dev/null || true
+  chmod 600 "$RUNTIME_ENV" 2>/dev/null || true
+  for perm_log in "$DATA_DIR/update.log" "$DATA_DIR/autoupdate.log" "$DATA_DIR/cert-renew.log"; do
+    if [ -f "$perm_log" ]; then chmod 600 "$perm_log" 2>/dev/null || true; fi
+  done
   update_status running '正在重启面板与 sing-box 核心…'
   restart_ok=1
   if [ "$(manager)" = systemd ]; then
@@ -1021,7 +1151,11 @@ do_update(){
     if ! run_tracked run_timeout 60 systemctl daemon-reload; then restart_ok=0; fi
     systemctl reset-failed kotaui-singbox >/dev/null 2>&1 || true
     if [ "$restart_ok" = 1 ] && ! run_tracked run_timeout 120 systemctl restart kotaui kotaui-singbox; then restart_ok=0; fi
-    systemctl enable --now kota-cert-renew.timer >/dev/null 2>&1 || true
+    # 续签/自动更新定时器启用失败纳入成功判定：吞掉的话 IP 证书
+    # 几天后过期、自动更新停摆，更新却报成功。失败走回滚。
+    if [ "$restart_ok" = 1 ] && ! run_tracked run_timeout 60 systemctl enable --now kota-cert-renew.timer; then restart_ok=0; fi
+    if [ "$restart_ok" = 1 ] && ! systemctl is-enabled --quiet kota-cert-renew.timer 2>/dev/null; then restart_ok=0; fi
+    if [ "$restart_ok" = 1 ] && ! systemctl is-active --quiet kota-cert-renew.timer 2>/dev/null; then restart_ok=0; fi
   else
     install_file 755 "$source/service/kotaui.openrc" /etc/init.d/kotaui
     install_file 755 "$source/service/kotaui-singbox.openrc" /etc/init.d/kotaui-singbox
@@ -1031,9 +1165,17 @@ do_update(){
     rm -f /etc/periodic/6hourly/kota-cert-renew
     install_file 700 "$source/service/kota-cert-renew" /etc/periodic/daily/kota-cert-renew
     install_file 700 "$source/service/kota-autoupdate" /etc/periodic/daily/kota-autoupdate
+    write_logrotate_config || restart_ok=0
+    for perm_log in /var/log/kotaui.log /var/log/kotaui-singbox.log; do
+      if [ -f "$perm_log" ]; then chmod 600 "$perm_log" 2>/dev/null || true; fi
+    done
     # 每日续签/自动更新靠 crond；旧安装可能没启用，更新时补上。
-    rc-update add crond default >/dev/null 2>&1 || true
-    rc-service crond start >/dev/null 2>&1 || true
+    # 启用失败纳入成功判定（与 systemd 定时器同口径），不吞掉：
+    # rc-update 重复 add 可能非零，已在 runlevel 里视为成功。
+    rc-update add kotaui default >/dev/null 2>&1 || [ -e /etc/runlevels/default/kotaui ] || restart_ok=0
+    rc-update add kotaui-singbox default >/dev/null 2>&1 || [ -e /etc/runlevels/default/kotaui-singbox ] || restart_ok=0
+    rc-update add crond default >/dev/null 2>&1 || [ -e /etc/runlevels/default/crond ] || restart_ok=0
+    rc-service crond start >/dev/null 2>&1 || rc-service crond status >/dev/null 2>&1 || restart_ok=0
     if ! run_tracked run_timeout 120 rc-service kotaui restart; then restart_ok=0; fi
     if ! run_tracked run_timeout 120 rc-service kotaui-singbox restart; then restart_ok=0; fi
   fi
@@ -1080,6 +1222,34 @@ do_update(){
 remove_kotaui_certificate(){
   # 域名拼进 rm -rf 路径前先校验字符集，含 / 或 .. 的一律不删。
   case "${KOTAUI_DOMAIN:-}" in ''|*[!A-Za-z0-9.:-]*|*..*|.*|*.) return 0;; esac
+  # 只删 KotaUI 自己新建的证书：安装时记录 KOTAUI_CERT_OWNED，
+  # 安装前已存在/与其它服务共享的（=0）保留；旧安装没记录的
+  # 单独确认，默认不删，避免误删别人的证书。
+  case "${KOTAUI_CERT_OWNED:-}" in
+    1) ;;
+    0)
+      printf '证书 %s 安装前已存在或与其它服务共享，保留不删。\n' "$KOTAUI_DOMAIN"
+      return 0;;
+    *)
+      printf '证书 %s 没有 KotaUI 新建记录，可能安装前已存在或与其它服务共享。\n' "$KOTAUI_DOMAIN"
+      printf '仍要删除这个证书吗？[y/N]: '
+      IFS= read -r cert_answer || true
+      case "${cert_answer:-}" in y|Y) ;; *) printf '已保留证书 %s。\n' "$KOTAUI_DOMAIN"; return 0;; esac
+      ;;
+  esac
+  # 证书 SAN 里还有别的域名/IP 说明 lineage 被扩过、与其它服务
+  # 共享，即使记录为新建也不删。
+  cert_file="/etc/letsencrypt/live/$KOTAUI_DOMAIN/fullchain.pem"
+  if [ -r "$cert_file" ] && command -v openssl >/dev/null 2>&1; then
+    san_count=$(openssl x509 -noout -ext subjectAltName -in "$cert_file" 2>/dev/null | tr ',' '\n' | grep -cE 'DNS:|IP Address:' || true)
+    case "$san_count" in
+      ''|*[!0-9]*) ;;
+      *) if [ "$san_count" -gt 1 ]; then
+           printf '证书 %s 还包含其它域名/IP，与其它服务共享，保留不删。\n' "$KOTAUI_DOMAIN"
+           return 0
+         fi;;
+    esac
+  fi
   certbot_bin=${KOTAUI_CERTBOT_BIN:-certbot}
   if [ -x "$certbot_bin" ] || command -v "$certbot_bin" >/dev/null 2>&1; then
     "$certbot_bin" delete --non-interactive --cert-name "$KOTAUI_DOMAIN" >/dev/null 2>&1 || true
@@ -1090,14 +1260,17 @@ remove_kotaui_certificate(){
 uninstall(){
   clear_screen
   cat <<'EOF'
-将停止服务并删除 KotaUI 面板、数据、sing-box 配置、定时任务和 KotaUI 专用证书。
+将停止服务并删除 KotaUI 面板、数据、sing-box 配置、定时任务和 KotaUI 自己新建的证书（安装前已存在或共享的证书保留）。
 不会删除系统 Python、Certbot、Go、sing-box 软件包或其他项目文件。
 EOF
   printf '是否卸载 KotaUI？[y/N]: '
   IFS= read -r answer || true
   case "$answer" in y|Y) ;; *) printf '已取消卸载。\n'; return 1;; esac
-  if ! acquire_update_lock; then
+  lock_rc=0; acquire_update_lock || lock_rc=$?
+  if [ "$lock_rc" = 1 ]; then
     printf '正在更新，请等更新完成后再卸载。\n' >&2; pause; return 1
+  elif [ "$lock_rc" != 0 ]; then
+    printf '更新锁不可用，未卸载。\n' >&2; pause; return 1
   fi
   # 卸载是尽力而为的清理：单步失败不能中断留下半套（set -e 下
   # daemon-reload 一失败就退出、数据和程序都还在）。锁 fd 给
@@ -1112,7 +1285,7 @@ EOF
   else
     rc-update del kotaui default >/dev/null 2>&1 || true
     rc-update del kotaui-singbox default >/dev/null 2>&1 || true
-    rm -f /etc/init.d/kotaui /etc/init.d/kotaui-singbox /etc/conf.d/kotaui /etc/periodic/6hourly/kota-cert-renew /etc/periodic/daily/kota-cert-renew /etc/periodic/daily/kota-autoupdate || true
+    rm -f /etc/init.d/kotaui /etc/init.d/kotaui-singbox /etc/conf.d/kotaui /etc/periodic/6hourly/kota-cert-renew /etc/periodic/daily/kota-cert-renew /etc/periodic/daily/kota-autoupdate /etc/logrotate.d/kotaui || true
   fi
   rm -f /usr/local/lib/kotaui/kotaui-update-run /usr/local/lib/kotaui/kotaui-wait-singbox-config || true
   rmdir /usr/local/lib/kotaui 2>/dev/null || true

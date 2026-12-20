@@ -22,7 +22,8 @@ func TestLoadRuntimeRejectsClashPortConflict(t *testing.T) {
 	}
 }
 
-// 12：env 旧无效哈希、文件有效哈希时以文件为准不退出。
+// 12 修订：显式 env 哈希无效时 fail-closed，不回退文件旧密码
+// （无法区分新设的坏值与 OpenRC 残留旧值，安全优先，宁可报错）。
 func TestLoadRuntimeEnvBadHashFileGoodHash(t *testing.T) {
 	dir := t.TempDir()
 	hash, err := app.HashAdminPassword("file-password")
@@ -36,16 +37,12 @@ func TestLoadRuntimeEnvBadHashFileGoodHash(t *testing.T) {
 	clearRuntimeEnv(t)
 	t.Setenv("KOTAUI_DATA_DIR", dir)
 	t.Setenv("KOTAUI_ADMIN_PASSWORD_HASH", "stale-invalid-hash")
-	runtime, err := loadRuntime()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if runtime.AdminPassword != hash {
-		t.Fatalf("file hash must win over stale env hash, got %q", runtime.AdminPassword)
+	if _, err := loadRuntime(); err == nil {
+		t.Fatal("invalid explicit env hash must fail closed, not fall back to file password")
 	}
 }
 
-// 12：env 明文不合法、文件已迁移哈希时以文件为准。
+// 12 修订：显式 env 明文不合法时 fail-closed，不回退文件旧密码。
 func TestLoadRuntimeEnvBadPlainFileMigrated(t *testing.T) {
 	dir := t.TempDir()
 	hash, err := app.HashAdminPassword("file-password")
@@ -59,12 +56,8 @@ func TestLoadRuntimeEnvBadPlainFileMigrated(t *testing.T) {
 	clearRuntimeEnv(t)
 	t.Setenv("KOTAUI_DATA_DIR", dir)
 	t.Setenv("KOTAUI_ADMIN_PASSWORD", "change-me")
-	runtime, err := loadRuntime()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if runtime.AdminPassword != hash {
-		t.Fatalf("file hash must win over invalid env plain, got %q", runtime.AdminPassword)
+	if _, err := loadRuntime(); err == nil {
+		t.Fatal("invalid explicit env plaintext must fail closed, not fall back to file password")
 	}
 }
 

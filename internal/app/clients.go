@@ -2,11 +2,14 @@ package app
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"os/exec"
@@ -49,6 +52,13 @@ func (a *App) inbounds(w http.ResponseWriter, r *http.Request) {
 		inbound.ID = config.NewID()
 		inbound.Enabled = true
 		if err := a.mutate(func(s *config.State) error {
+			if inbound.Port == 0 {
+				port, err := randomUnusedInboundPort(a.runtime, *s, "")
+				if err != nil {
+					return err
+				}
+				inbound.Port = port
+			}
 			if err := validateReservedPortForState(inbound.Port, a.runtime, *s); err != nil {
 				return err
 			}
@@ -180,6 +190,13 @@ func (a *App) inboundAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := a.mutate(func(s *config.State) error {
+			if incoming.Port == 0 {
+				port, err := randomUnusedInboundPort(a.runtime, *s, id)
+				if err != nil {
+					return err
+				}
+				incoming.Port = port
+			}
 			if err := validateReservedPortForState(incoming.Port, a.runtime, *s); err != nil {
 				return err
 			}
@@ -419,6 +436,14 @@ func (a *App) clientAction(w http.ResponseWriter, r *http.Request) {
 						delete(c.TUICPasswords, inboundID)
 					}
 				}
+				// 轮换凭据必须同时换订阅随机串，否则旧订阅链接
+				// 还能拉到新凭据，轮换等于没轮换。原来没开随机串的
+				// 也补上：轮换的语义就是让旧链接失效。
+				suffix, err := uniqueSubscriptionSuffix(s.Clients, c.Username)
+				if err != nil {
+					return err
+				}
+				c.SubscriptionSuffix = suffix
 			case "delete":
 				s.Clients = append(s.Clients[:i], s.Clients[i+1:]...)
 			default:
@@ -631,7 +656,58 @@ func validRealityKey(value string) bool {
 }
 
 func validRealityKeyPair(privateKey, publicKey string) bool {
-	return validRealityKey(privateKey) && validRealityKey(publicKey)
+	if !validRealityKey(privateKey) || !validRealityKey(publicKey) {
+		return false
+	}
+	// 格式对不等于配对：公钥必须能由私钥经 X25519 推出，
+	// 否则订阅里的 pbk 与核心私钥对不上，节点连不上还难排查。
+	privRaw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(privateKey))
+	if err != nil {
+		return false
+	}
+	pubRaw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(publicKey))
+	if err != nil {
+		return false
+	}
+	priv, err := ecdh.X25519().NewPrivateKey(privRaw)
+	if err != nil {
+		return false
+	}
+	derived := priv.PublicKey().Bytes()
+	if len(derived) != len(pubRaw) {
+		return false
+	}
+	diff := byte(0)
+	for i := range derived {
+		diff |= derived[i] ^ pubRaw[i]
+	}
+	return diff == 0
+}
+
+// randomUnusedInboundPort 在 20000–54999 里随机挑一个未被入站、
+// 保留服务端口和中转落地端口占用的端口。调用方须在提交锁内调用，
+// 查重与落盘之间不会有并发新建插队。
+func randomUnusedInboundPort(runtime config.Runtime, state config.State, excludeID string) (int, error) {
+	used := map[int]bool{}
+	for port := range reservedServicePortsForState(runtime, state) {
+		used[port] = true
+	}
+	for _, inbound := range state.Inbounds {
+		if inbound.ID != excludeID {
+			used[inbound.Port] = true
+		}
+	}
+	for range 200 {
+		value, err := rand.Int(rand.Reader, big.NewInt(35000))
+		if err != nil {
+			return 0, errors.New("无法生成随机端口")
+		}
+		port := 20000 + int(value.Int64())
+		if !used[port] {
+			return port, nil
+		}
+	}
+	return 0, errors.New("无法生成未占用的随机端口，请手动填写端口")
 }
 
 func generateRealityKeypair(binary string) (string, string, error) {
@@ -682,7 +758,9 @@ func validateInbound(v *config.Inbound) error {
 	if net.ParseIP(v.Listen) == nil {
 		return errors.New("监听地址必须是有效的 IP 地址")
 	}
-	if v.Port < 1024 || v.Port > 65535 {
+	// 端口 0 表示由后端随机分配未占用端口（新建入站用），
+	// 分配在提交锁内查重后完成，见 randomUnusedInboundPort。
+	if v.Port != 0 && (v.Port < 1024 || v.Port > 65535) {
 		return errors.New("端口必须在 1024–65535 之间")
 	}
 	if v.UseIPv6 && !hasGlobalIPv6() {

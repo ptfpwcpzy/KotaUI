@@ -32,7 +32,9 @@ type loginAttempt struct {
 }
 
 const (
-	loginMaxAttempts   = 5
+	loginMaxAttempts = 5
+	// 全局同时校验上限：单 IP 限速挡不住分布式来源一起烧 PBKDF2。
+	loginMaxInflight   = 8
 	loginAttemptWindow = 10 * time.Minute // quiet IP resets its failure count
 	loginMaxBan        = 24 * time.Hour
 	loginFailMapCap    = 1024
@@ -114,12 +116,18 @@ func (a *App) loginBlocked(r *http.Request) bool {
 	return exists && time.Now().Before(attempt.blockedUntil)
 }
 
-// reserveLoginAttempt 原子预占一次登录尝试：封禁中、或失败数加
-// 在途预占已达上限时拒绝。预占在 noteLoginFailure/clearLoginFailures
-// 时释放。
+// reserveLoginAttempt 原子预占一次登录尝试：封禁中、失败数加
+// 在途预占已达单 IP 上限、或全局在途校验已达上限时拒绝。
+// 预占在 noteLoginFailure/clearLoginFailures 时释放。
 func (a *App) reserveLoginAttempt(r *http.Request) bool {
 	a.loginMu.Lock()
 	defer a.loginMu.Unlock()
+	if a.loginFails == nil {
+		a.loginFails = map[string]loginAttempt{}
+	}
+	if a.loginInflight >= loginMaxInflight {
+		return false
+	}
 	key := loginClientKey(r)
 	now := time.Now()
 	attempt := a.loginFails[key]
@@ -135,6 +143,7 @@ func (a *App) reserveLoginAttempt(r *http.Request) bool {
 		return false
 	}
 	attempt.inflight++
+	a.loginInflight++
 	a.loginFails[key] = attempt
 	a.sweepLoginFailsLocked(now)
 	return true
@@ -148,6 +157,9 @@ func (a *App) noteLoginFailure(r *http.Request) {
 	attempt := a.loginFails[key]
 	if attempt.inflight > 0 {
 		attempt.inflight--
+	}
+	if a.loginInflight > 0 {
+		a.loginInflight--
 	}
 	if now.Sub(attempt.windowStart) > loginAttemptWindow {
 		attempt.count = 0
@@ -199,6 +211,9 @@ func (a *App) sweepLoginFailsLocked(now time.Time) {
 func (a *App) clearLoginFailures(r *http.Request) {
 	a.loginMu.Lock()
 	defer a.loginMu.Unlock()
+	if a.loginInflight > 0 {
+		a.loginInflight--
+	}
 	delete(a.loginFails, loginClientKey(r))
 }
 

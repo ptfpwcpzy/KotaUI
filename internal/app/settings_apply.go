@@ -19,9 +19,14 @@ func (a *App) startSettingsApply(fn func(*config.State) error) error {
 	a.settingsApplyErr = ""
 	a.settingsApplyMu.Unlock()
 
+	// 与 mutate 共用统一锁，并持有到后台重启/回滚完成：
+	// 期间其它配置变更要么被 applying 检查挡住、要么等锁，
+	// 回滚的 previous 快照在拿锁后取，不会盖掉并发改动。
+	a.mutateMu.Lock()
 	previous := a.store.Snapshot()
 	err := a.commitConfigMutation(fn)
 	if err != nil {
+		a.mutateMu.Unlock()
 		a.settingsApplyMu.Lock()
 		a.settingsApplying = false
 		a.settingsApplyMu.Unlock()
@@ -29,6 +34,7 @@ func (a *App) startSettingsApply(fn func(*config.State) error) error {
 	}
 
 	go func() {
+		defer a.mutateMu.Unlock()
 		if err := a.restartManagedSingBox(); err != nil {
 			// 回滚完成前保持 applying，前端轮询到失败时看到的
 			// 已是回滚后的真实状态。

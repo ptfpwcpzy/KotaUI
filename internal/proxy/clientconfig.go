@@ -3,6 +3,8 @@ package proxy
 import (
 	"encoding/json"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -48,7 +50,87 @@ func parseClientNodes(links string) []clientNode {
 		}
 		nodes = append(nodes, node)
 	}
+	return dedupeNodeNames(nodes)
+}
+
+// reservedNodeNames 是各格式里已被分组/内置出站占用的名字，
+// 节点同名会让配置无效或引用错位，去重时一并避开。
+var reservedNodeNames = map[string]bool{
+	"DIRECT": true, "direct": true, "节点选择": true, "自动选择": true,
+	"tun-in": true, "mixed-in": true,
+}
+
+func init() {
+	for _, group := range appGroups {
+		reservedNodeNames[group.Name] = true
+	}
+}
+
+// dedupeNodeNames 给同名节点自动加 -2、-3 后缀（同名入站生成带
+// 规则配置时节点名/tag 必须唯一，否则 Clash/sing-box/Surge 都会
+// 拒绝或互相覆盖）。第一个保持原名，订阅链接本身不受影响。
+func dedupeNodeNames(nodes []clientNode) []clientNode {
+	used := map[string]bool{}
+	for name := range reservedNodeNames {
+		used[name] = true
+	}
+	for i := range nodes {
+		name := nodes[i].Name
+		if name == "" {
+			name = nodes[i].Scheme
+		}
+		if used[name] {
+			for n := 2; ; n++ {
+				candidate := name + "-" + strconv.Itoa(n)
+				if !used[candidate] {
+					name = candidate
+					break
+				}
+			}
+		}
+		nodes[i].Name = name
+		used[name] = true
+	}
 	return nodes
+}
+
+// nodePinSHA256 取链接里的自签证书指纹（hy2 pinSHA256 / TUIC pcs）。
+func nodePinSHA256(node clientNode) string {
+	if pin := node.Query.Get("pinSHA256"); pin != "" {
+		return pin
+	}
+	return node.Query.Get("pcs")
+}
+
+// selfSignedCertPEM 按指纹核对后返回共用自签证书 PEM 行，供 sing-box
+// 配置内嵌为信任锚（sing-box 没有证书 DER 指纹字段，只有公钥指纹
+// 与内嵌证书两种钉法；内嵌证书与链接 pinSHA256 指向同一张证书）。
+// 指纹对不上或证书读不到时返回 nil，调用方回落 insecure 并在报告注明。
+func selfSignedCertPEM(runtime config.Runtime, pin string) []string {
+	dataDir := runtime.DataDir
+	if dataDir == "" && runtime.SingBoxConfig != "" {
+		dataDir = filepath.Dir(runtime.SingBoxConfig)
+	}
+	if dataDir == "" || pin == "" {
+		return nil
+	}
+	certPath, _, err := selfSignedPaths(dataDir)
+	if err != nil {
+		return nil
+	}
+	body, err := os.ReadFile(certPath)
+	if err != nil {
+		return nil
+	}
+	cert, err := parseCertPEM(body)
+	if err != nil || !strings.EqualFold(certFingerprint(cert), pin) {
+		return nil
+	}
+	lines := []string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(body)), "\n") {
+		lines = append(lines, strings.TrimSpace(line))
+	}
+	return lines
 }
 
 func yamlString(value string) string {
@@ -97,11 +179,17 @@ func ClashSubscription(state config.State, runtime config.Runtime, username stri
 			b.WriteString("    servername: " + yamlString(node.Query.Get("sni")) + "\n    client-fingerprint: chrome\n    reality-opts:\n      public-key: " + yamlString(node.Query.Get("pbk")) + "\n      short-id: " + yamlString(node.Query.Get("sid")) + "\n")
 		case "hy2", "hysteria2":
 			b.WriteString("    type: hysteria2\n    server: " + yamlString(node.Server) + "\n    port: " + strconv.Itoa(node.Port) + "\n    password: " + yamlString(node.Username) + "\n    sni: " + yamlString(node.Query.Get("sni")) + "\n    skip-cert-verify: " + strconv.FormatBool(node.Query.Get("insecure") == "1") + "\n")
+			if pin := nodePinSHA256(node); pin != "" {
+				b.WriteString("    fingerprint: " + yamlString(pin) + "\n")
+			}
 			if node.Query.Get("obfs") != "" {
 				b.WriteString("    obfs: " + yamlString(node.Query.Get("obfs")) + "\n    obfs-password: " + yamlString(node.Query.Get("obfs-password")) + "\n")
 			}
 		case "tuic":
 			b.WriteString("    type: tuic\n    server: " + yamlString(node.Server) + "\n    port: " + strconv.Itoa(node.Port) + "\n    uuid: " + yamlString(node.Username) + "\n    password: " + yamlString(node.Password) + "\n    sni: " + yamlString(node.Query.Get("sni")) + "\n    alpn: [h3]\n    congestion-controller: " + yamlString(node.Query.Get("congestion_control")) + "\n    udp-relay-mode: " + yamlString(node.Query.Get("udp_relay_mode")) + "\n    skip-cert-verify: " + strconv.FormatBool(node.Query.Get("allow_insecure") == "1") + "\n")
+			if pin := nodePinSHA256(node); pin != "" {
+				b.WriteString("    fingerprint: " + yamlString(pin) + "\n")
+			}
 		case "ss":
 			method, _ := url.QueryUnescape(node.Username)
 			password, _ := url.QueryUnescape(node.Password)
@@ -157,22 +245,33 @@ func SingBoxSubscription(state config.State, runtime config.Runtime, username st
 					"reality": map[string]any{"enabled": true, "public_key": node.Query.Get("pbk"), "short_id": node.Query.Get("sid")}},
 			})
 		case "hy2", "hysteria2":
+			tls := map[string]any{"enabled": true, "server_name": node.Query.Get("sni"), "insecure": node.Query.Get("insecure") == "1"}
+			if pemLines := selfSignedCertPEM(runtime, nodePinSHA256(node)); pemLines != nil {
+				// 内嵌自签证书作信任锚并关 insecure：等价于 pin 校验。
+				tls["certificate"] = pemLines
+				tls["insecure"] = false
+			}
 			outbound := map[string]any{
 				"type": "hysteria2", "tag": node.Name, "server": node.Server, "server_port": node.Port,
 				"password": node.Username,
-				"tls":      map[string]any{"enabled": true, "server_name": node.Query.Get("sni"), "insecure": node.Query.Get("insecure") == "1"},
+				"tls":      tls,
 			}
 			if node.Query.Get("obfs") != "" {
 				outbound["obfs"] = map[string]any{"type": node.Query.Get("obfs"), "password": node.Query.Get("obfs-password")}
 			}
 			outbounds = append(outbounds, outbound)
 		case "tuic":
+			tls := map[string]any{"enabled": true, "server_name": node.Query.Get("sni"), "alpn": []string{"h3"}, "insecure": node.Query.Get("allow_insecure") == "1"}
+			if pemLines := selfSignedCertPEM(runtime, nodePinSHA256(node)); pemLines != nil {
+				tls["certificate"] = pemLines
+				tls["insecure"] = false
+			}
 			outbounds = append(outbounds, map[string]any{
 				"type": "tuic", "tag": node.Name, "server": node.Server, "server_port": node.Port,
 				"uuid": node.Username, "password": node.Password,
 				"congestion_control": node.Query.Get("congestion_control"),
 				"udp_relay_mode":     node.Query.Get("udp_relay_mode"),
-				"tls":                map[string]any{"enabled": true, "server_name": node.Query.Get("sni"), "alpn": []string{"h3"}, "insecure": node.Query.Get("allow_insecure") == "1"},
+				"tls":                tls,
 			})
 		case "ss":
 			method, _ := url.QueryUnescape(node.Username)
@@ -256,6 +355,13 @@ func SurgeSubscription(state config.State, runtime config.Runtime, username stri
 	if len(nodes) == 0 {
 		return "", false
 	}
+	// Surge 是逗号分隔的键值格式：入站名/凭据里的逗号、等号、换行
+	// 能注入额外参数甚至整行新代理，全部替换掉；替换后可能撞名，
+	// 再去重一次。
+	for i := range nodes {
+		nodes[i].Name = surgeSafe(nodes[i].Name)
+	}
+	nodes = dedupeNodeNames(nodes)
 	var b strings.Builder
 	b.WriteString("[General]\nloglevel = notify\nipv6 = true\ndns-server = 223.5.5.5, 119.29.29.29\n\n[Proxy]\nDIRECT = direct\n")
 	names := []string{}
@@ -264,27 +370,43 @@ func SurgeSubscription(state config.State, runtime config.Runtime, username stri
 		port := strconv.Itoa(node.Port)
 		switch node.Scheme {
 		case "vless":
-			b.WriteString(node.Name + " = vless, " + node.Server + ", " + port + ", username=" + node.Username + ", tls=true, sni=" + node.Query.Get("sni") + ", reality-public-key=" + node.Query.Get("pbk") + ", reality-short-id=" + node.Query.Get("sid"))
+			b.WriteString(node.Name + " = vless, " + surgeSafe(node.Server) + ", " + port + ", username=" + surgeSafe(node.Username) + ", tls=true, sni=" + surgeSafe(node.Query.Get("sni")) + ", reality-public-key=" + surgeSafe(node.Query.Get("pbk")) + ", reality-short-id=" + surgeSafe(node.Query.Get("sid")))
 			if flow := node.Query.Get("flow"); flow != "" {
-				b.WriteString(", flow=" + flow)
+				b.WriteString(", flow=" + surgeSafe(flow))
 			}
 			b.WriteString("\n")
 		case "hy2", "hysteria2":
-			b.WriteString(node.Name + " = hysteria2, " + node.Server + ", " + port + ", password=" + node.Username + ", sni=" + node.Query.Get("sni") + ", skip-cert-verify=" + strconv.FormatBool(node.Query.Get("insecure") == "1"))
+			b.WriteString(node.Name + " = hysteria2, " + surgeSafe(node.Server) + ", " + port + ", password=" + surgeSafe(node.Username) + ", sni=" + surgeSafe(node.Query.Get("sni")) + ", skip-cert-verify=" + strconv.FormatBool(node.Query.Get("insecure") == "1"))
 			if node.Query.Get("obfs") == "salamander" {
-				b.WriteString(", salamander-password=" + node.Query.Get("obfs-password"))
+				b.WriteString(", salamander-password=" + surgeSafe(node.Query.Get("obfs-password")))
 			}
-			b.WriteString("\n")
+			b.WriteString(surgePinParam(node) + "\n")
 		case "tuic":
-			b.WriteString(node.Name + " = tuic, " + node.Server + ", " + port + ", username=" + node.Username + ", password=" + node.Password + ", sni=" + node.Query.Get("sni") + ", skip-cert-verify=" + strconv.FormatBool(node.Query.Get("allow_insecure") == "1") + "\n")
+			b.WriteString(node.Name + " = tuic, " + surgeSafe(node.Server) + ", " + port + ", username=" + surgeSafe(node.Username) + ", password=" + surgeSafe(node.Password) + ", sni=" + surgeSafe(node.Query.Get("sni")) + ", skip-cert-verify=" + strconv.FormatBool(node.Query.Get("allow_insecure") == "1") + surgePinParam(node) + "\n")
 		case "ss":
 			method, _ := url.QueryUnescape(node.Username)
 			password, _ := url.QueryUnescape(node.Password)
-			b.WriteString(node.Name + " = ss, " + node.Server + ", " + port + ", encrypt-method=" + method + ", password=" + password + ", udp-relay=true\n")
+			b.WriteString(node.Name + " = ss, " + surgeSafe(node.Server) + ", " + port + ", encrypt-method=" + surgeSafe(method) + ", password=" + surgeSafe(password) + ", udp-relay=true\n")
 		}
 	}
 	joined := strings.Join(names, ", ")
 	b.WriteString("\n[Proxy Group]\n节点选择 = select, 自动选择, DIRECT, " + joined + "\n自动选择 = url-test, " + joined + ", url=http://www.gstatic.com/generate_204, interval=300\n")
 	b.WriteString("\n[Rule]\nGEOIP,CN,DIRECT\nFINAL,节点选择\n")
 	return b.String(), true
+}
+
+// surgeSafe 把 Surge 配置里不能出现的分隔符替换为连字符，防入站名
+// 或凭据注入额外参数/新行。正常生成的名字和凭据不含这些字符，
+// 不受影响。
+func surgeSafe(value string) string {
+	return strings.NewReplacer(",", "-", "=", "-", "\r", "-", "\n", "-").Replace(strings.TrimSpace(value))
+}
+
+// surgePinParam 返回 Surge 的证书指纹参数（无 pin 时为空）。
+func surgePinParam(node clientNode) string {
+	pin := nodePinSHA256(node)
+	if pin == "" {
+		return ""
+	}
+	return ", server-cert-fingerprint-sha256=" + surgeSafe(pin)
 }

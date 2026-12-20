@@ -5,6 +5,7 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+UMask=0077
 # 续签 + 自动更新（可能源码回落编译）串行跑，小机器上半小时不够。
 TimeoutStartSec=2h
 # 续签和自动更新两步都要跑（互不影响成败），任一失败 unit 都要进入 failed 状态。

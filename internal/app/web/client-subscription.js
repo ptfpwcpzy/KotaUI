@@ -18,8 +18,13 @@
   }
 
   window.clientModal = function clientModal(existing) {
-    const enabled = (window.state.inbounds || []).filter((inbound) => inbound.enabled);
-    if (!enabled.length) {
+    const boundIds = existing?.inboundIds || [];
+    // 编辑时已绑定的暂停入站也要列出，否则保存会把绑定丢掉；
+    // 入站全暂停时已有客户端仍可进编辑。新建客户端只列启用的。
+    const enabled = (window.state.inbounds || []).filter(
+      (inbound) => inbound.enabled || (existing && boundIds.includes(inbound.id)),
+    );
+    if (!enabled.length && !existing) {
       window.toast('请先创建并启用入站');
       window.go('inbounds');
       return;
@@ -28,7 +33,7 @@
     const randomOption = `<div class="access-toggle"><div><b>随机订阅标识</b></div><label class="switch" title="随机订阅标识"><input type="checkbox" name="randomSubscriptionSuffix" ${randomOn ? 'checked' : ''}><span></span></label></div>`;
     const speedOn = Boolean(existing?.speedLimitEnabled);
     const speedOption = `<div class="access-toggle"><div><b>限速 · 100 KB/s</b></div><label class="switch" title="限速"><input type="checkbox" name="speedLimit" ${speedOn ? 'checked' : ''}><span></span></label></div>`;
-    window.openModal(`<h2>${existing ? '编辑客户端' : '新增客户端'}</h2><form id="clientForm" class="fields"><label>用户名<input name="username" required pattern="[A-Za-z0-9_-]{3,32}" value="${window.esc(existing?.username || '')}" placeholder="3–32 位字母、数字、下划线或连字符"></label><label class="full">绑定入站<div class="badges" style="margin-top:7px">${enabled.map((inbound) => `<label class="badge"><input type="checkbox" name="inbound" value="${inbound.id}" ${!existing || (existing.inboundIds || []).includes(inbound.id) ? 'checked' : ''} style="width:auto;margin:0 5px 0 0"> ${window.esc(inbound.name)} · ${window.esc(window.protocolName(inbound.type))}</label>`).join('')}</div></label>${randomOption}${speedOption}<label>总流量上限（GiB）<input name="total" type="number" min="0" step="any" value="${existing ? Number(((existing.totalLimitBytes || 0) / 1073741824).toFixed(6)) : 0}"></label><label>自然月流量（GiB）<input name="monthly" type="number" min="0" step="any" value="${existing ? Number(((existing.monthlyLimitBytes || 0) / 1073741824).toFixed(6)) : 0}"></label><label>自然日流量（GiB）<input name="daily" type="number" min="0" step="any" value="${existing ? Number(((existing.dailyLimitBytes || 0) / 1073741824).toFixed(6)) : 0}"></label>${expiryPicker(existing)}<label>同时在线 IP 数<input name="maxOnlineIps" type="number" min="0" step="1" value="${existing?.maxOnlineIps || 0}"></label></form><div class="dialog-actions"><button class="alt" onclick="closeModal()">取消</button><button class="primary" onclick="document.querySelector('#clientForm').requestSubmit()">${existing ? '保存修改' : '创建客户端'}</button></div>`);
+    window.openModal(`<h2>${existing ? '编辑客户端' : '新增客户端'}</h2><form id="clientForm" class="fields"><label>用户名<input name="username" required pattern="[A-Za-z0-9_-]{3,32}" value="${window.esc(existing?.username || '')}" placeholder="3–32 位字母、数字、下划线或连字符"></label><label class="full">绑定入站<div class="badges" style="margin-top:7px">${enabled.map((inbound) => `<label class="badge" title="${window.esc(inbound.name)}"><input type="checkbox" name="inbound" value="${inbound.id}" ${!existing || boundIds.includes(inbound.id) ? 'checked' : ''} style="width:auto;margin:0 5px 0 0"> ${window.esc(inbound.name)} · ${window.esc(window.protocolName(inbound.type))}${inbound.enabled ? '' : ' · 已暂停'}</label>`).join('') || '<span class="badge">暂无入站</span>'}</div></label>${randomOption}${speedOption}<label>总流量上限（GiB）<input name="total" type="number" min="0" step="any" value="${existing ? Number(((existing.totalLimitBytes || 0) / 1073741824).toFixed(6)) : 0}"></label><label>自然月流量（GiB）<input name="monthly" type="number" min="0" step="any" value="${existing ? Number(((existing.monthlyLimitBytes || 0) / 1073741824).toFixed(6)) : 0}"></label><label>自然日流量（GiB）<input name="daily" type="number" min="0" step="any" value="${existing ? Number(((existing.dailyLimitBytes || 0) / 1073741824).toFixed(6)) : 0}"></label>${expiryPicker(existing)}<label>同时在线 IP 数<input name="maxOnlineIps" type="number" min="0" step="1" value="${existing?.maxOnlineIps || 0}"></label></form><div class="dialog-actions"><button class="alt" onclick="closeModal()">取消</button><button class="primary" onclick="document.querySelector('#clientForm').requestSubmit()">${existing ? '保存修改' : '创建客户端'}</button></div>`);
     document.querySelector('#clientForm').onsubmit = async (event) => {
       event.preventDefault();
       const submitButton = document.querySelector('.dialog-actions .primary');

@@ -110,6 +110,9 @@ func hasPlaintext(state config.State) bool {
 		}
 	}
 	for _, client := range state.Clients {
+		if client.SubscriptionSuffix != "" && !strings.HasPrefix(client.SubscriptionSuffix, encPrefix) {
+			return true
+		}
 		for _, m := range []map[string]string{client.Credentials, client.TUICPasswords} {
 			for _, v := range m {
 				if v != "" && !strings.HasPrefix(v, encPrefix) {
@@ -131,6 +134,9 @@ func hasCiphertext(state config.State) bool {
 		}
 	}
 	for _, client := range state.Clients {
+		if strings.HasPrefix(client.SubscriptionSuffix, encPrefix) {
+			return true
+		}
 		for _, m := range []map[string]string{client.Credentials, client.TUICPasswords} {
 			for _, v := range m {
 				if strings.HasPrefix(v, encPrefix) {
@@ -153,6 +159,13 @@ func transformState(state config.State, fn func(string) (string, error)) (config
 		}
 	}
 	for i := range out.Clients {
+		// 订阅随机串等同凭据：拿到就能拉全部节点，落盘必须加密。
+		// 内存态仍是明文，订阅链接格式（随机串/用户名）不变。
+		v, err := fn(out.Clients[i].SubscriptionSuffix)
+		if err != nil {
+			return config.State{}, err
+		}
+		out.Clients[i].SubscriptionSuffix = v
 		for _, m := range []map[string]string{out.Clients[i].Credentials, out.Clients[i].TUICPasswords} {
 			for k, v := range m {
 				enc, err := fn(v)

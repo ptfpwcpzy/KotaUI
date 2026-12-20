@@ -42,12 +42,36 @@ func (*statsQueryResponse) Reset()         {}
 func (*statsQueryResponse) String() string { return "" }
 func (*statsQueryResponse) ProtoMessage()  {}
 
-func queryUserTraffic(ctx context.Context, port int, usernames []string) (map[string]config.TrafficCounters, error) {
+// userTrafficSample 是一次统计查询里某用户的计数器采样。
+// HasUpload/HasDownload 区分“计数器缺失”（核心还没为该用户建
+// 计数器、或查询没返回）与“明确为 0”（核心重启后归零）：
+// 缺失时必须保留上次基线，否则下次计数器回来会把同一段流量
+// 再计一遍；明确 0 则更新基线为 0。
+type userTrafficSample struct {
+	Upload      int64
+	Download    int64
+	HasUpload   bool
+	HasDownload bool
+}
+
+// effectiveCounters 把采样叠到上次基线上：缺失方向保留基线值。
+func (sample userTrafficSample) effectiveCounters(before config.TrafficCounters) config.TrafficCounters {
+	out := before
+	if sample.HasUpload {
+		out.Upload = sample.Upload
+	}
+	if sample.HasDownload {
+		out.Download = sample.Download
+	}
+	return out
+}
+
+func queryUserTraffic(ctx context.Context, port int, usernames []string) (map[string]userTrafficSample, error) {
 	if port < 1 || port > 65535 {
 		return nil, errors.New("流量统计端口无效")
 	}
 	if len(usernames) == 0 {
-		return map[string]config.TrafficCounters{}, nil
+		return map[string]userTrafficSample{}, nil
 	}
 	address := fmt.Sprintf("127.0.0.1:%d", port)
 	dialer := net.Dialer{}
@@ -67,7 +91,7 @@ func queryUserTraffic(ctx context.Context, port int, usernames []string) (map[st
 	for _, username := range usernames {
 		wanted[username] = struct{}{}
 	}
-	traffic := make(map[string]config.TrafficCounters, len(usernames))
+	traffic := make(map[string]userTrafficSample, len(usernames))
 	for _, stat := range response.Stats {
 		username, direction, ok := parseUserTrafficCounter(stat.Name)
 		if !ok || stat.Value < 0 {
@@ -79,8 +103,10 @@ func queryUserTraffic(ctx context.Context, port int, usernames []string) (map[st
 		value := traffic[username]
 		if direction == "uplink" {
 			value.Upload = stat.Value
+			value.HasUpload = true
 		} else {
 			value.Download = stat.Value
+			value.HasDownload = true
 		}
 		traffic[username] = value
 	}
@@ -199,14 +225,16 @@ func (a *App) syncTrafficInternal(force bool) {
 	needsSave := len(state.TrafficCounters) != expectedCounters
 	if !needsSave {
 		for _, client := range state.Clients {
-			if client.Month != month || client.DailyDate != today || state.TrafficCounters[client.Username] != current[client.Username] {
+			before := state.TrafficCounters[client.Username]
+			if client.Month != month || client.DailyDate != today || before != current[client.Username].effectiveCounters(before) {
 				needsSave = true
 				break
 			}
 		}
 	}
 	if !needsSave && relayLanding {
-		if state.RelayTraffic.Month != month || state.RelayTraffic.DailyDate != today || state.TrafficCounters[relayUsername] != current[relayUsername] {
+		before := state.TrafficCounters[relayUsername]
+		if state.RelayTraffic.Month != month || state.RelayTraffic.DailyDate != today || before != current[relayUsername].effectiveCounters(before) {
 			needsSave = true
 		}
 	}
@@ -279,10 +307,16 @@ func (a *App) syncTrafficInternal(force bool) {
 				client.DailyDate = today
 				client.DailyUsedBytes = 0
 			}
-			now := current[client.Username]
+			sample := current[client.Username]
 			before := next.TrafficCounters[client.Username]
-			upload := trafficDelta(now.Upload, before.Upload)
-			download := trafficDelta(now.Download, before.Download)
+			now := sample.effectiveCounters(before)
+			var upload, download int64
+			if sample.HasUpload {
+				upload = trafficDelta(now.Upload, before.Upload)
+			}
+			if sample.HasDownload {
+				download = trafficDelta(now.Download, before.Download)
+			}
 			if delta := upload + download; delta > 0 {
 				client.UploadBytes += upload
 				client.DownloadBytes += download
@@ -313,9 +347,17 @@ func (a *App) syncTrafficInternal(force bool) {
 				relay.DailyDate = today
 				relay.DailyUsedBytes = 0
 			}
-			now := current[relayUsername]
+			sample := current[relayUsername]
 			before := next.TrafficCounters[relayUsername]
-			if delta := trafficDelta(now.Upload, before.Upload) + trafficDelta(now.Download, before.Download); delta > 0 {
+			now := sample.effectiveCounters(before)
+			var delta int64
+			if sample.HasUpload {
+				delta += trafficDelta(now.Upload, before.Upload)
+			}
+			if sample.HasDownload {
+				delta += trafficDelta(now.Download, before.Download)
+			}
+			if delta > 0 {
 				relay.UsedBytes += delta
 				relay.MonthlyUsedBytes += delta
 				relay.DailyUsedBytes += delta
@@ -356,21 +398,24 @@ func (a *App) syncTrafficInternal(force bool) {
 }
 
 // reloadCoreConfig regenerates the sing-box config from the current state
-// and restarts the managed core in the background. It takes a.mu, so
-// callers must not hold it.
+// and restarts the managed core. 写配置与重启都在统一锁 mutateMu 内
+// 同步完成（快照在拿锁后取），不会把旧快照盖到并发提交的新配置上。
+// 调用方不得持有 mutateMu。
 func (a *App) reloadCoreConfig() {
 	if a.updateIsRunning() {
 		return
 	}
-	a.mu.Lock()
-	err := writeAndValidateConfig(a.store.Snapshot(), a.runtime)
-	a.mu.Unlock()
-	if err == nil {
-		go func() {
-			if err := a.restartManagedSingBox(); err != nil {
-				log.Printf("sing-box 核心重启失败: %v", err)
-			}
-		}()
+	a.mutateMu.Lock()
+	defer a.mutateMu.Unlock()
+	if a.updateIsRunning() {
+		return
+	}
+	if err := writeAndValidateConfig(a.store.Snapshot(), a.runtime); err != nil {
+		log.Printf("生成 sing-box 配置失败: %v", err)
+		return
+	}
+	if err := a.restartManagedSingBox(); err != nil {
+		log.Printf("sing-box 核心重启失败: %v", err)
 	}
 }
 
@@ -386,11 +431,27 @@ func (a *App) resetMonth() {
 	if a.updateIsRunning() || a.settingsApplyInProgress() {
 		return
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	// 快路径：没人需要翻月时不拿统一锁，仪表盘轮询不被配置
+	// 变更的重启挡住。拿锁后下面还会复查。
+	currentMonth := time.Now().In(config.PanelLocation).Format("2006-01")
+	needsReset := false
+	for _, client := range a.store.Snapshot().Clients {
+		if client.Month != currentMonth {
+			needsReset = true
+			break
+		}
+	}
+	if !needsReset {
+		return
+	}
+	a.mutateMu.Lock()
+	defer a.mutateMu.Unlock()
+	if a.updateIsRunning() || a.settingsApplyInProgress() {
+		return
+	}
 	current := time.Now().In(config.PanelLocation).Format("2006-01")
 	snapshot := a.store.Snapshot()
-	needsReset := false
+	needsReset = false
 	for _, client := range snapshot.Clients {
 		if client.Month != current {
 			needsReset = true
@@ -400,7 +461,7 @@ func (a *App) resetMonth() {
 	if !needsReset {
 		return
 	}
-	if err := a.store.UpdateWith(func(s *config.State) error {
+	if err := a.commitConfigMutation(func(s *config.State) error {
 		for i := range s.Clients {
 			if s.Clients[i].Month != current {
 				s.Clients[i].Month = current
@@ -409,16 +470,12 @@ func (a *App) resetMonth() {
 			}
 		}
 		return nil
-	}, func(candidate config.State) error {
-		return writeAndValidateConfig(candidate, a.runtime)
 	}); err != nil {
 		return
 	}
-	go func() {
-		if err := a.restartManagedSingBox(); err != nil {
-			log.Printf("sing-box 核心重启失败: %v", err)
-		}
-	}()
+	if err := a.restartManagedSingBox(); err != nil {
+		log.Printf("sing-box 核心重启失败: %v", err)
+	}
 }
 
 func (a *App) recordDailyUsage(totalUsed int64, now time.Time) {

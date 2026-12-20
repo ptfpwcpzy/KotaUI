@@ -181,6 +181,15 @@ func certCoversHost(cert *x509.Certificate, host string) bool {
 	return false
 }
 
+// parseCertPEM 解析 PEM 证书（只取第一张）。
+func parseCertPEM(body []byte) (*x509.Certificate, error) {
+	block, _ := pem.Decode(body)
+	if block == nil {
+		return nil, errors.New("证书文件损坏")
+	}
+	return x509.ParseCertificate(block.Bytes)
+}
+
 func certFingerprint(cert *x509.Certificate) string {
 	sum := sha256.Sum256(cert.Raw)
 	return hex.EncodeToString(sum[:])

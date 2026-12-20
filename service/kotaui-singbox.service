@@ -5,9 +5,13 @@ Requires=kotaui.service
 
 [Service]
 Type=simple
-EnvironmentFile=/var/lib/kotaui/runtime.env
+# 不用 EnvironmentFile 灌 runtime.env（面板可写目录，可注入
+# LD_PRELOAD 或改核心路径让 root 执行任意程序）；核心与配置
+# 路径固定，wait 脚本启动前校验配置可用。
+Environment=KOTAUI_DATA_DIR=/var/lib/kotaui
 ExecStartPre=/usr/local/lib/kotaui/kotaui-wait-singbox-config
-ExecStart=/bin/sh -c 'unset KOTAUI_ADMIN_PASSWORD KOTAUI_ADMIN_PASSWORD_HASH; test -x "$KOTAUI_SINGBOX_BIN" || { echo "sing-box 可执行文件不存在或不可执行：$KOTAUI_SINGBOX_BIN" >&2; exit 127; }; test -s "$KOTAUI_SINGBOX_CONFIG" || { echo "sing-box 配置不存在或为空：$KOTAUI_SINGBOX_CONFIG" >&2; exit 1; }; exec "$KOTAUI_SINGBOX_BIN" run -c "$KOTAUI_SINGBOX_CONFIG"'
+ExecStart=/opt/kotaui/sing-box-v2ray run -c /var/lib/kotaui/sing-box/config.json
+UMask=0077
 ExecStartPost=/bin/sh -c 'date +%s > /run/kotaui-singbox.started'
 ExecStopPost=/bin/rm -f /run/kotaui-singbox.started
 Restart=on-failure

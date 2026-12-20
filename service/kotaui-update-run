@@ -10,7 +10,10 @@ STATUS_FILE="$DATA_DIR/update.status"
 LOG_FILE="$DATA_DIR/update.log"
 CONTEXT_FILE="$DATA_DIR/update.context"
 
-mkdir -p "$DATA_DIR"
+install -d -m 700 "$DATA_DIR"
+# 更新日志以 600 创建并收紧已有日志权限。
+( umask 077; >> "$LOG_FILE" ) 2>/dev/null || true
+chmod 600 "$LOG_FILE" 2>/dev/null || true
 UPDATE_RUN_ID=""
 if [ -r "$CONTEXT_FILE" ]; then
   # 只解析数字 runId，不 source 执行文件内容；读完即删，

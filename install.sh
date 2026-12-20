@@ -132,6 +132,270 @@ rewrite_runtime_var(){
   fi
 }
 
+# runtime.env 在面板可写的数据目录里，绝不能被 root 脚本 source
+# 执行：只按白名单键逐行解析键值，值里的 $(...)、反引号、$变量
+# 一律当普通文字。兼容既有格式：单引号（sq 转义）、双引号、
+# 未加引号（旧哈希含 $600000）、export 前缀、等号两侧空格、
+# 行尾注释；不在白名单的键直接忽略。安装器只用它读旧安装的证书归属记录。
+_re_cr=$(printf '\r')
+runtime_env_unquote(){
+  reu_raw=$1; reu_value=''
+  while case $reu_raw in ' '*|'	'*) true;; *) false;; esac; do reu_raw=${reu_raw#?}; done
+  while [ -n "$reu_raw" ]; do
+    case $reu_raw in
+      ' '*|'	'*) break;;
+      "'"*)
+        reu_raw=${reu_raw#?}
+        case $reu_raw in
+          *"'"*) reu_value=$reu_value${reu_raw%%"'"*}; reu_raw=${reu_raw#*"'"};;
+          *) reu_value=$reu_value$reu_raw; reu_raw='';;
+        esac;;
+      '"'*)
+        reu_raw=${reu_raw#?}
+        while [ -n "$reu_raw" ]; do
+          case $reu_raw in
+            '"'*) reu_raw=${reu_raw#?}; break;;
+            '\'*)
+              reu_rest=${reu_raw#?}
+              case $reu_rest in
+                '"'|'\'|'$'|'`') reu_value=$reu_value${reu_rest%"${reu_rest#?}"}; reu_raw=${reu_rest#?};;
+                '') reu_value="$reu_value\\"; reu_raw='';;
+                *) reu_value="$reu_value\\"; reu_raw=$reu_rest;;
+              esac;;
+            *) reu_rest=${reu_raw#?}; reu_value=$reu_value${reu_raw%"$reu_rest"}; reu_raw=$reu_rest;;
+          esac
+        done;;
+      '\'*)
+        reu_rest=${reu_raw#?}
+        if [ -n "$reu_rest" ]; then reu_value=$reu_value${reu_rest%"${reu_rest#?}"}; reu_raw=${reu_rest#?}; else reu_raw=''; fi;;
+      *) reu_rest=${reu_raw#?}; reu_value=$reu_value${reu_raw%"$reu_rest"}; reu_raw=$reu_rest;;
+    esac
+  done
+}
+load_runtime_env(){
+  [ -r "$1" ] || return 1
+  while IFS= read -r lre_line || [ -n "$lre_line" ]; do
+    lre_line=${lre_line%"$_re_cr"}
+    lre_line=$(printf '%s' "$lre_line" | sed 's/^[[:space:]]*//')
+    case $lre_line in ''|'#'*) continue;; esac
+    case $lre_line in 'export '*) lre_line=${lre_line#export }; lre_line=$(printf '%s' "$lre_line" | sed 's/^[[:space:]]*//');; esac
+    case $lre_line in *=*) ;; *) continue;; esac
+    lre_key=${lre_line%%=*}; lre_raw=${lre_line#*=}
+    lre_key=$(printf '%s' "$lre_key" | sed 's/[[:space:]]*$//')
+    case $lre_key in KOTAUI_DOMAIN|KOTAUI_CERT_TYPE|KOTAUI_CERT_OWNED) ;; *) continue;; esac
+    runtime_env_unquote "$lre_raw"
+    case $lre_key in
+      KOTAUI_DOMAIN) OLD_CERT_DOMAIN=$reu_value;;
+      KOTAUI_CERT_TYPE) OLD_CERT_TYPE=$reu_value;;
+      KOTAUI_CERT_OWNED) OLD_CERT_OWNED=$reu_value;;
+    esac
+  done < "$1"
+}
+
+# 只读 /etc/os-release 的 ID 行，不 source 执行系统文件。
+os_id(){ sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | head -n 1 | tr -d "\"'"; }
+
+# 校验证书 SAN 确实包含目标域名/IP，防止 --cert-name 链错到
+# 同名旧 lineage 或 -0001 证书。openssl -checkhost/-checkip
+# 退出码恒为 0，只能看输出；老 openssl 不支持时解析 SAN 文本
+# （IPv6 用 python3 比对规范化地址）。
+verify_cert_san(){
+  [ -r "$1" ] || return 1
+  command -v openssl >/dev/null 2>&1 || return 1
+  if [ "$2" = ip ]; then
+    vs_out=$(openssl x509 -noout -checkip "$3" -in "$1" 2>/dev/null || true)
+  else
+    vs_out=$(openssl x509 -noout -checkhost "$3" -in "$1" 2>/dev/null || true)
+  fi
+  case "$vs_out" in
+    *"does match"*) return 0;;
+    *"does NOT match"*) return 1;;
+  esac
+  vs_san=$(openssl x509 -noout -ext subjectAltName -in "$1" 2>/dev/null || true)
+  if [ -z "$vs_san" ]; then
+    vs_san=$(openssl x509 -noout -text -in "$1" 2>/dev/null | grep -A1 'Subject Alternative Name' || true)
+  fi
+  if [ "$2" = ip ]; then
+    case "$3" in
+      *:*)
+        command -v python3 >/dev/null 2>&1 || return 1
+        printf '%s\n' "$vs_san" | tr ',' '\n' | sed 's/.*IP Address://' | python3 -c '
+import ipaddress, sys
+target = ipaddress.ip_address(sys.argv[1])
+for line in sys.stdin:
+    try:
+        if ipaddress.ip_address(line.strip()) == target:
+            sys.exit(0)
+    except ValueError:
+        pass
+sys.exit(1)
+' "$3"
+        return $?;;
+      *)
+        printf '%s\n' "$vs_san" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qxF "IP Address:$3"
+        return $?;;
+    esac
+  fi
+  printf '%s\n' "$vs_san" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qxF "DNS:$3"
+}
+
+# OpenRC 面板/核心日志轮转（与 kota 更新时写入的同一份）。
+write_logrotate_config(){
+  install -d -m 755 /etc/logrotate.d || return 1
+  lr_tmp="/etc/logrotate.d/.kotaui.tmp.$$"
+  cat > "$lr_tmp" <<'EOF'
+/var/log/kotaui.log /var/log/kotaui-singbox.log {
+    daily
+    rotate 7
+    compress
+    missingok
+    notifempty
+    copytruncate
+    su root root
+    create 600 root root
+}
+EOF
+  chmod 644 "$lr_tmp" && mv -f "$lr_tmp" /etc/logrotate.d/kotaui || { rm -f "$lr_tmp"; return 1; }
+}
+
+# ---- 安装备份与失败回滚 ----
+# 替换任何文件前先按清单备份将被覆盖/删除的文件（700 临时目录，
+# 含 runtime.env 副本）；安装中途失败（证书、服务注册、健康
+# 检查任一步）时 EXIT trap 按清单恢复，原来不存在的删除；
+# 全新安装失败则停服务并清掉新建的数据/程序目录，不留半套。
+# 系统软件包、已签发的证书 lineage 不回滚（删证书浪费签发配额，
+# 重装时会复用）；Go 工具链/certbot venv 各自有先建新再换旧。
+INSTALL_BACKUP_DIR=''
+INSTALL_DONE=0
+INSTALL_HAD_RUNTIME=0
+INSTALL_HAD_DATA_DIR=0
+INSTALL_HAD_PREFIX=0
+SOURCE_TMP_DIR=''
+CERT_OWNED_PRESERVE=0
+install_backup_count=0
+backup_install_file(){
+  install_backup_count=$((install_backup_count + 1))
+  printf '%s %s\n' "$install_backup_count" "$1" >> "$INSTALL_BACKUP_DIR/manifest" || return 1
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    cp -Pp "$1" "$INSTALL_BACKUP_DIR/$install_backup_count" || return 1
+  fi
+  return 0
+}
+make_install_backup(){
+  INSTALL_BACKUP_DIR=$(mktemp -d /var/tmp/kotaui-install-backup.XXXXXX) || return 1
+  chmod 700 "$INSTALL_BACKUP_DIR" || return 1
+  : > "$INSTALL_BACKUP_DIR/manifest" || return 1
+  install_backup_count=0
+  INSTALL_HAD_RUNTIME=0; INSTALL_HAD_DATA_DIR=0; INSTALL_HAD_PREFIX=0
+  [ -r "$DATA_DIR/runtime.env" ] && INSTALL_HAD_RUNTIME=1
+  [ -e "$DATA_DIR" ] && INSTALL_HAD_DATA_DIR=1
+  [ -e "$PREFIX" ] && INSTALL_HAD_PREFIX=1
+  # 旧安装的证书归属：同域名且记录为 KotaUI 新建时保留标记，
+  # 重装复用证书后卸载仍能删；其余情况按已存在/共享处理。
+  CERT_OWNED_PRESERVE=0
+  OLD_CERT_DOMAIN=''; OLD_CERT_TYPE=''; OLD_CERT_OWNED=''
+  if [ "$INSTALL_HAD_RUNTIME" = 1 ]; then
+    load_runtime_env "$DATA_DIR/runtime.env" || true
+    if [ "$OLD_CERT_DOMAIN" = "$CERT_SUBJECT" ] && [ "$OLD_CERT_OWNED" = 1 ]; then
+      CERT_OWNED_PRESERVE=1
+    fi
+  fi
+  backup_install_file "$PREFIX/kotaui" || return 1
+  backup_install_file "$PREFIX/sing-box-v2ray" || return 1
+  backup_install_file "$PREFIX/sing-box-v2ray.fingerprint" || return 1
+  backup_install_file "$PREFIX/bin/kota-build-singbox-stats" || return 1
+  for bf_f in "$PREFIX/share/kotaui/patches/"*.patch; do
+    if [ -e "$bf_f" ]; then backup_install_file "$bf_f" || return 1; fi
+  done
+  backup_install_file "$BIN_DIR/kota" || return 1
+  backup_install_file "$BIN_DIR/kota-cert-renew" || return 1
+  backup_install_file "$BIN_DIR/kota-autoupdate" || return 1
+  backup_install_file /usr/local/lib/kotaui/kotaui-update-run || return 1
+  backup_install_file /usr/local/lib/kotaui/kotaui-wait-singbox-config || return 1
+  backup_install_file "$DATA_DIR/runtime.env" || return 1
+  backup_install_file "$DATA_DIR/installed.commit" || return 1
+  backup_install_file "$DATA_DIR/certs/fullchain.pem" || return 1
+  backup_install_file "$DATA_DIR/certs/privkey.pem" || return 1
+  backup_install_file /etc/systemd/system/kotaui.service || return 1
+  backup_install_file /etc/systemd/system/kotaui-singbox.service || return 1
+  backup_install_file /etc/systemd/system/kota-update.service || return 1
+  backup_install_file /etc/systemd/system/kota-cert-renew.service || return 1
+  backup_install_file /etc/systemd/system/kota-cert-renew.timer || return 1
+  backup_install_file /etc/init.d/kotaui || return 1
+  backup_install_file /etc/init.d/kotaui-singbox || return 1
+  backup_install_file /etc/conf.d/kotaui || return 1
+  backup_install_file /etc/periodic/daily/kota-cert-renew || return 1
+  backup_install_file /etc/periodic/daily/kota-autoupdate || return 1
+  backup_install_file /etc/periodic/6hourly/kota-cert-renew || return 1
+  backup_install_file /etc/logrotate.d/kotaui || return 1
+}
+rollback_install(){
+  printf '  安装失败，正在恢复安装前状态…\n' >&2
+  # 先停服务，避免恢复文件时新旧进程还在跑。
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl stop kotaui-singbox kotaui kota-cert-renew.timer >/dev/null 2>&1 || true
+  elif command -v rc-service >/dev/null 2>&1; then
+    rc-service kotaui-singbox stop >/dev/null 2>&1 || true
+    rc-service kotaui stop >/dev/null 2>&1 || true
+  fi
+  rm -f "$PREFIX/share/kotaui/patches/"*.patch 2>/dev/null || true
+  while read -r rb_idx rb_path; do
+    [ -n "$rb_idx" ] || continue
+    if [ -e "$INSTALL_BACKUP_DIR/$rb_idx" ] || [ -L "$INSTALL_BACKUP_DIR/$rb_idx" ]; then
+      install -d -m 755 "$(dirname -- "$rb_path")" 2>/dev/null || true
+      rb_tmp="$rb_path.restore.$$"
+      rm -f "$rb_tmp"
+      if cp -Pp "$INSTALL_BACKUP_DIR/$rb_idx" "$rb_tmp" 2>/dev/null; then
+        mv -f "$rb_tmp" "$rb_path" || rm -f "$rb_tmp"
+      else
+        rm -f "$rb_tmp"
+      fi
+    else
+      rm -f "$rb_path"
+    fi
+  done < "$INSTALL_BACKUP_DIR/manifest"
+  if [ "$INSTALL_HAD_RUNTIME" = 1 ]; then
+    # 原有安装：恢复后把服务拉回旧版本。
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+      systemctl daemon-reload >/dev/null 2>&1 || true
+      systemctl enable --now kota-cert-renew.timer >/dev/null 2>&1 || true
+      systemctl restart kotaui kotaui-singbox >/dev/null 2>&1 || true
+    elif command -v rc-service >/dev/null 2>&1; then
+      rc-service kotaui restart >/dev/null 2>&1 || true
+      rc-service kotaui-singbox restart >/dev/null 2>&1 || true
+    fi
+    printf '  已恢复安装前版本。\n' >&2
+  else
+    # 全新安装失败：注销服务启用状态，清掉新建目录，不留半套。
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+      systemctl disable kotaui kotaui-singbox kota-cert-renew.timer >/dev/null 2>&1 || true
+      systemctl daemon-reload >/dev/null 2>&1 || true
+    elif command -v rc-update >/dev/null 2>&1; then
+      rc-update del kotaui default >/dev/null 2>&1 || true
+      rc-update del kotaui-singbox default >/dev/null 2>&1 || true
+    fi
+    if [ "$INSTALL_HAD_DATA_DIR" = 0 ]; then rm -rf "$DATA_DIR"; fi
+    if [ "$INSTALL_HAD_PREFIX" = 0 ]; then rm -rf "$PREFIX"; fi
+    printf '  已清理本次安装的文件。\n' >&2
+  fi
+}
+install_exit_trap(){
+  trap_rc=$?
+  trap - EXIT INT TERM HUP
+  if [ -n "$SOURCE_TMP_DIR" ]; then
+    case "$SOURCE_TMP_DIR" in /tmp/*|/var/tmp/*) rm -rf "$SOURCE_TMP_DIR";; esac
+    SOURCE_TMP_DIR=''
+  fi
+  if [ "$INSTALL_DONE" != 1 ] && [ -n "$INSTALL_BACKUP_DIR" ] && [ -f "$INSTALL_BACKUP_DIR/manifest" ]; then
+    rollback_install || true
+  fi
+  if [ -n "$INSTALL_BACKUP_DIR" ]; then
+    case "$INSTALL_BACKUP_DIR" in /var/tmp/kotaui-install-backup.*) rm -rf "$INSTALL_BACKUP_DIR";; esac
+    INSTALL_BACKUP_DIR=''
+  fi
+  exit "$trap_rc"
+}
+
 # 带超时的命令执行：有 timeout 命令就用它；没有（部分 BusyBox 构建）
 # 用后台看门狗兜底，避免 git clone 网络挂死时无限等下去。
 run_timeout(){
@@ -664,10 +928,9 @@ choose_admin(){
 # 运行依赖：成品路径下不需要 Go，但 git 必须装——自动更新靠
 # git ls-remote 判版，成品拿不到时回落源码靠 git clone。
 # flock 是更新/续签互斥锁的依赖：Alpine 包名就叫 flock，
-# Debian/Ubuntu 在 util-linux 里。没它锁会静默失效，必须装上。
+# Debian/Ubuntu 在 util-linux 里。没它更新/续签会拒绝无锁运行，必须装上。
 _install_deps(){
-  . /etc/os-release 2>/dev/null || true
-  case "${ID:-}" in
+  case "$(os_id)" in
     alpine)
       apk add --no-cache ca-certificates curl certbot openssl iputils python3 py3-pip py3-virtualenv git flock
       ;;
@@ -680,8 +943,7 @@ _install_deps(){
 
 # 构建依赖：只有回落源码编译时才装。
 _install_build_deps(){
-  . /etc/os-release 2>/dev/null || true
-  case "${ID:-}" in
+  case "$(os_id)" in
     alpine)
       apk add --no-cache git
       ;;
@@ -692,8 +954,7 @@ _install_build_deps(){
 }
 
 install_packages(){
-  . /etc/os-release 2>/dev/null || true
-  case "${ID:-}" in alpine|debian|ubuntu) ;; *) fail '当前仅支持 Alpine、Debian 和 Ubuntu。';; esac
+  case "$(os_id)" in alpine|debian|ubuntu) ;; *) fail '当前仅支持 Alpine、Debian 和 Ubuntu。';; esac
   task "安装系统依赖" _install_deps || fail '安装运行环境失败。请执行 df -h 查看磁盘是否已满，清理后再重新安装。'
   command -v flock >/dev/null 2>&1 || fail '未找到 flock（更新/续签互斥锁依赖），请手动安装后重试：Alpine 执行 apk add flock，Debian/Ubuntu 执行 apt-get install util-linux。'
 }
@@ -706,18 +967,29 @@ certbot_supports_ip(){
 # 在程序目录重建专用 Certbot venv。venv 放程序目录：续签 unit 在
 # 面板沙箱外以 root 运行这个 venv，放数据目录的话面板进程（可写
 # 数据目录）能篡改它逃出沙箱；程序目录对面板只读。更新替换不清
-# 理这个目录，卸载删 PREFIX 一并带走。失败返回非零并清掉半成品，
-# 调用方决定回落旧 venv 还是报错。
+# 理这个目录，卸载删 PREFIX 一并带走。
 build_ip_certbot_venv(){
   venv="$PREFIX/certbot-venv"
+  venv_old="$PREFIX/.certbot-venv.old.$$"
   install -d -m 755 "$PREFIX" || return 1
-  case "$venv" in */certbot-venv) rm -rf "$venv" || return 1;; *) return 1;; esac
-  if ! task "创建 Certbot 运行环境" python3 -m venv "$venv" \
-    || ! task "安装新版 Certbot" "$venv/bin/pip" install --quiet --upgrade 'certbot>=5.4' \
-    || ! certbot_supports_ip "$venv/bin/certbot"; then
-    case "$venv" in */certbot-venv) rm -rf "$venv" 2>/dev/null || true;; esac
-    return 1
+  case "$venv_old" in "$PREFIX"/.certbot-venv.old.*) rm -rf "$venv_old" || return 1;; *) return 1;; esac
+  # 旧 venv 先挪开保存，新 venv 在原路径建好验证后才删旧的；
+  # 建失败恢复旧 venv。venv 脚本 shebang 写死绝对路径，
+  # 不能在临时目录建好再 mv 过来。certbot 钉 >=5.4,<6。
+  if [ -e "$venv" ] || [ -L "$venv" ]; then
+    mv "$venv" "$venv_old" || return 1
   fi
+  if task "创建 Certbot 运行环境" python3 -m venv "$venv" \
+    && task "安装新版 Certbot" "$venv/bin/pip" install --quiet --upgrade 'certbot>=5.4,<6' \
+    && certbot_supports_ip "$venv/bin/certbot"; then
+    case "$venv_old" in "$PREFIX"/.certbot-venv.old.*) rm -rf "$venv_old";; esac
+    return 0
+  fi
+  case "$venv" in */certbot-venv) rm -rf "$venv" 2>/dev/null || true;; esac
+  if [ -e "$venv_old" ] || [ -L "$venv_old" ]; then
+    mv "$venv_old" "$venv" || warn "旧 Certbot 运行环境恢复失败：$venv_old"
+  fi
+  return 1
 }
 
 # 清理旧版放在数据目录的 venv（面板可写）。只在新位置已确认可用
@@ -738,15 +1010,12 @@ prepare_ip_certbot(){
     cleanup_old_certbot_venv
   elif [ -e "$old_venv" ] || [ -L "$old_venv" ]; then
     # 旧安装的 venv 还在面板可写的数据目录：迁移（重建）到程序
-    # 目录。迁移失败不挡安装：旧 venv 还能用就先回落它继续，
-    # 下次续签时 kota-cert-renew 会再试迁移。
+    # 目录。迁移失败绝不回落执行数据目录里的旧 venv（面板可写，
+    # root 执行等于提权后门）；系统 certbot 能用才先用它。
     sub_note "正在把专用 Certbot 迁移到程序目录…"
     if build_ip_certbot_venv; then
       CERTBOT_BIN="$venv/bin/certbot"
       cleanup_old_certbot_venv
-    elif certbot_supports_ip "$old_venv/bin/certbot"; then
-      warn "专用 Certbot 迁移失败，本次先用旧运行环境，下次续签自动重试。"
-      CERTBOT_BIN="$old_venv/bin/certbot"
     elif certbot_supports_ip "$CERTBOT_BIN"; then
       warn "专用 Certbot 迁移失败，本次先用系统 Certbot。"
     else
@@ -770,37 +1039,63 @@ prepare_ip_certbot(){
 acquire_certificate(){
   cert_dir="/etc/letsencrypt/live/$CERT_SUBJECT"
   prepare_ip_certbot
-  # 复用已有证书前还要确认私钥与证书匹配：只查有效期的话，密钥被
-  # 换过/损坏时面板 TLS 起不来，健康检查才失败且原因不明。
+  # 申请前先记 lineage 是否已存在：安装前已存在/共享的证书
+  # 卸载时不删；本次新建的才记 KOTAUI_CERT_OWNED=1。
+  # 重装同域名且旧记录为新建时保留归属（CERT_OWNED_PRESERVE）。
+  cert_existed_before=0
+  if [ -e "$cert_dir/fullchain.pem" ] || [ -e "/etc/letsencrypt/renewal/$CERT_SUBJECT.conf" ]; then
+    cert_existed_before=1
+  fi
+  # 复用已有证书前确认私钥匹配且 SAN 对得上：只查有效期的话，
+  # 密钥被换过/链错 lineage 时面板 TLS 起不来或拿错证书。
   cert_reuse=0; cert_force=''
   if [ -r "$cert_dir/fullchain.pem" ] && [ -r "$cert_dir/privkey.pem" ] \
     && openssl x509 -checkend 86400 -noout -in "$cert_dir/fullchain.pem" >/dev/null 2>&1; then
     ac_pub_cert=$(openssl x509 -pubkey -noout -in "$cert_dir/fullchain.pem" 2>/dev/null || true)
     ac_pub_key=$(openssl pkey -pubout -in "$cert_dir/privkey.pem" 2>/dev/null || true)
-    if [ -n "$ac_pub_cert" ] && [ "$ac_pub_cert" = "$ac_pub_key" ]; then
+    if [ -n "$ac_pub_cert" ] && [ "$ac_pub_cert" = "$ac_pub_key" ] \
+      && verify_cert_san "$cert_dir/fullchain.pem" "$CERT_TYPE" "$CERT_SUBJECT"; then
       cert_reuse=1
     else
-      # 证书未到期但密钥对不上：--keep-until-expiring 会跳过签发
-      # 修不好，必须强制重签。
+      # 证书未到期但密钥/SAN 对不上：--keep-until-expiring 会
+      # 跳过签发修不好，必须带 --cert-name 强制重签同一 lineage。
       cert_force='--force-renewal'
-      sub_note "已有证书与私钥不匹配，正在重新申请…"
+      sub_note "已有证书与私钥或域名/IP 不匹配，正在重新申请…"
     fi
   fi
   if [ "$cert_reuse" = 1 ]; then
     sub_note "已有有效证书，本次不再向证书机构申请。"
   else
+    # 带 --cert-name 定向签发，防 certbot 新建 -0001 lineage
+    # 让面板继续链旧证书。
     if [ "$CERT_TYPE" = domain ]; then
       # shellcheck disable=SC2086
-      task "申请域名证书" "$CERTBOT_BIN" certonly --standalone --non-interactive --agree-tos --keep-until-expiring $cert_force -m "$CERT_EMAIL" -d "$CERT_SUBJECT" \
+      task "申请域名证书" "$CERTBOT_BIN" certonly --standalone --non-interactive --agree-tos --keep-until-expiring $cert_force -m "$CERT_EMAIL" --cert-name "$CERT_SUBJECT" -d "$CERT_SUBJECT" \
         || fail '证书申请失败，请检查域名解析与 TCP 80 端口。'
     else
       # shellcheck disable=SC2086
-      task "申请 IP 证书" "$CERTBOT_BIN" certonly --standalone --non-interactive --agree-tos --keep-until-expiring --preferred-profile shortlived $cert_force -m "$CERT_EMAIL" --ip-address "$CERT_SUBJECT" \
+      task "申请 IP 证书" "$CERTBOT_BIN" certonly --standalone --non-interactive --agree-tos --keep-until-expiring --preferred-profile shortlived $cert_force -m "$CERT_EMAIL" --cert-name "$CERT_SUBJECT" --ip-address "$CERT_SUBJECT" \
         || fail '证书申请失败，请检查 IP 与 TCP 80 端口。'
     fi
   fi
   [ -r "$cert_dir/fullchain.pem" ] && [ -r "$cert_dir/privkey.pem" ] || fail '证书文件未生成。'
-  mkdir -p "$DATA_DIR/certs" "$DATA_DIR/sing-box" "$PREFIX/bin"
+  # 申请/复用后验 SAN 与密钥匹配，链错证书直接失败并回滚，
+  # 不装一套拿错证书的面板。
+  verify_cert_san "$cert_dir/fullchain.pem" "$CERT_TYPE" "$CERT_SUBJECT" \
+    || fail "证书 SAN 与 $CERT_SUBJECT 不匹配，请检查 $cert_dir。"
+  ac_pub_cert=$(openssl x509 -pubkey -noout -in "$cert_dir/fullchain.pem" 2>/dev/null || true)
+  ac_pub_key=$(openssl pkey -pubout -in "$cert_dir/privkey.pem" 2>/dev/null || true)
+  if [ -z "$ac_pub_cert" ] || [ "$ac_pub_cert" != "$ac_pub_key" ]; then
+    fail '证书与私钥不匹配，请检查证书文件。'
+  fi
+  cert_owned=0
+  if [ "$cert_existed_before" = 0 ] || [ "$CERT_OWNED_PRESERVE" = 1 ]; then
+    cert_owned=1
+  fi
+  rewrite_runtime_var "$DATA_DIR/runtime.env" KOTAUI_CERT_OWNED "$cert_owned" \
+    || fail '记录证书归属失败。'
+  install -d -m 700 "$DATA_DIR/certs" "$DATA_DIR/sing-box"
+  install -d -m 755 "$PREFIX/bin"
   ln -sfn "$cert_dir/fullchain.pem" "$DATA_DIR/certs/fullchain.pem"; ln -sfn "$cert_dir/privkey.pem" "$DATA_DIR/certs/privkey.pem"
   sub_ok "证书已就绪并已链接到 KotaUI。"
 }
@@ -819,7 +1114,7 @@ _build_panel(){
 install_program(){
   PREBUILT=0
   if [ -z "$SOURCE_DIR" ] && prebuilt_allowed; then
-    SOURCE_DIR=$(mktemp -d); trap 'rm -rf "$SOURCE_DIR"' EXIT
+    SOURCE_DIR=$(mktemp -d); SOURCE_TMP_DIR=$SOURCE_DIR
     sub_note "正在下载预编译成品…"
     if download_prebuilt "$PREBUILT_BASE/latest/download" "$SOURCE_DIR"; then
       PREBUILT=1
@@ -827,13 +1122,13 @@ install_program(){
       sub_ok "预编译成品下载完成。"
     else
       sub_note "成品下载失败，改走源码编译…"
-      rm -rf "$SOURCE_DIR"; SOURCE_DIR=''
+      rm -rf "$SOURCE_DIR"; SOURCE_DIR=''; SOURCE_TMP_DIR=''
     fi
   fi
   if [ -z "$SOURCE_DIR" ]; then
     task "安装构建依赖" _install_build_deps || fail '安装构建依赖失败。'
     command -v git >/dev/null 2>&1 || fail '未找到 git，无法获取源码，请先安装 git。'
-    SOURCE_DIR=$(mktemp -d); trap 'rm -rf "$SOURCE_DIR"' EXIT
+    SOURCE_DIR=$(mktemp -d); SOURCE_TMP_DIR=$SOURCE_DIR
     task "获取 KotaUI 源码" run_timeout 300 git clone --depth=1 https://github.com/ptfpwcpzy/KotaUI.git "$SOURCE_DIR" || fail '源码获取失败，请检查网络后重试。'
   fi
   # 安装任何文件前按清单检查必需文件，并对新脚本做 sh -n 预检。
@@ -843,7 +1138,10 @@ install_program(){
     [ -f "$SOURCE_DIR/go.mod" ] || fail '未找到 KotaUI Go 源码。'
     check_update_files "$SOURCE_DIR" 1 || fail '源码文件不完整或脚本语法错误。'
   fi
-  install -d -m 755 "$PREFIX" "$PREFIX/bin" "$DATA_DIR" "$DATA_DIR/sing-box" "$BIN_DIR" /usr/local/lib/kotaui
+  # 替换任何文件前先备份，之后任一步失败都由 EXIT trap 回滚。
+  make_install_backup || fail '备份现有安装失败，未开始替换。'
+  install -d -m 755 "$PREFIX" "$PREFIX/bin" "$BIN_DIR" /usr/local/lib/kotaui
+  install -d -m 700 "$DATA_DIR" "$DATA_DIR/sing-box" "$DATA_DIR/certs"
   install_file 755 "$SOURCE_DIR/service/kotaui-update-run" /usr/local/lib/kotaui/kotaui-update-run
   install_file 755 "$SOURCE_DIR/service/kota" "$BIN_DIR/kota"
 	install_file 755 "$SOURCE_DIR/service/kota-cert-renew" "$BIN_DIR/kota-cert-renew"
@@ -886,6 +1184,7 @@ KOTAUI_PANEL_PATH=$(sq "/$PANEL_PATH")
 KOTAUI_SUBSCRIPTION_PORT='1109'
 KOTAUI_DOMAIN=$(sq "$CERT_SUBJECT")
 KOTAUI_CERT_TYPE=$(sq "$CERT_TYPE")
+KOTAUI_CERT_OWNED=$(sq "$CERT_OWNED_PRESERVE")
 KOTAUI_TLS_CERT=$(sq "$DATA_DIR/certs/fullchain.pem")
 KOTAUI_TLS_KEY=$(sq "$DATA_DIR/certs/privkey.pem")
 KOTAUI_ADMIN_USER=$(sq "$ADMIN_USER")
@@ -905,6 +1204,7 @@ EOF
     commit_value=$(git -C "$SOURCE_DIR" rev-parse HEAD 2>/dev/null || true)
   fi
   if [ -n "$commit_value" ]; then
+    install -m 600 /dev/null "$DATA_DIR/.installed.commit.tmp.$$"
     printf '%s\n' "$commit_value" > "$DATA_DIR/.installed.commit.tmp.$$"
     mv -f "$DATA_DIR/.installed.commit.tmp.$$" "$DATA_DIR/installed.commit"
   fi
@@ -912,12 +1212,17 @@ EOF
 }
 
 _install_services(){
-  . /etc/os-release 2>/dev/null || true
-  if [ "${ID:-}" = alpine ]; then
+  if [ "$(os_id)" = alpine ]; then
     install -d -m 755 /etc/init.d /etc/conf.d /etc/periodic/daily
 	install_file 755 "$SOURCE_DIR/service/kotaui.openrc" /etc/init.d/kotaui
 	install_file 755 "$SOURCE_DIR/service/kotaui-singbox.openrc" /etc/init.d/kotaui-singbox
     printf 'KOTAUI_RUNTIME_ENV=%s\n' "$(sq "$DATA_DIR/runtime.env")" > /etc/conf.d/kotaui
+    chmod 644 /etc/conf.d/kotaui || return 1
+    write_logrotate_config || return 1
+    for perm_log in /var/log/kotaui.log /var/log/kotaui-singbox.log; do
+      ( umask 077; >> "$perm_log" ) 2>/dev/null || true
+      chmod 600 "$perm_log" 2>/dev/null || true
+    done
     rm -f /etc/periodic/6hourly/kota-cert-renew
     install_file 700 "$BIN_DIR/kota-cert-renew" /etc/periodic/daily/kota-cert-renew
     install_file 700 "$BIN_DIR/kota-autoupdate" /etc/periodic/daily/kota-autoupdate
@@ -980,6 +1285,10 @@ final_screen(){
   printf '  下次管理 KotaUI，请在终端输入 %skota%s 呼出主菜单。\n' "$C_BOLD" "$C_RST" >&2
 }
 
+trap 'install_exit_trap' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 welcome
 choose_certificate
 choose_panel
@@ -990,4 +1299,5 @@ progress "6/6"; step_begin "6/6" "申请证书、启动服务"; acquire_certific
 task "注册系统服务" _install_services || fail '系统服务注册失败。'
 step_end
 health_check
+INSTALL_DONE=1
 final_screen

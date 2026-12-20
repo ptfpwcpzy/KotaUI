@@ -20,7 +20,10 @@ RUNTIME_ENV="$DATA_DIR/runtime.env"
 # 没装 KotaUI（或已卸载但 periodic 副本残留）时直接结束，
 # 不要把数据目录和日志重新建出来。
 [ -r "$RUNTIME_ENV" ] || exit 0
-mkdir -p "$DATA_DIR" 2>/dev/null || exit 0
+install -d -m 700 "$DATA_DIR" 2>/dev/null || exit 1
+# 日志以 600 创建并收紧已有日志权限，不留 644 窗口。
+( umask 077; >> "$LOG_FILE" ) 2>/dev/null || true
+chmod 600 "$LOG_FILE" 2>/dev/null || true
 
 log() { printf '[%s] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" >> "$LOG_FILE"; }
 
@@ -67,9 +70,84 @@ trim_log() {
   fi
 }
 
-# 读取 runtime.env 里的开关（与 kota 相同的配置来源）。值可能带
-# 单/双引号和空格，统一去掉再比。
-KOTAUI_AUTO_UPDATE_FILE=$(grep -E '^[[:space:]]*KOTAUI_AUTO_UPDATE=' "$RUNTIME_ENV" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d "\"' \t\r")
+# OpenRC 面板/核心日志兜底轮转（logrotate 配置在更新时已装，
+# 没装 logrotate 的机器靠这里）：copytruncate 式截断不换 inode，
+# supervise-daemon 继续写同一文件。超过 1MB 只留最后 256KB。
+trim_openrc_log() {
+  tol_f=$1
+  [ -f "$tol_f" ] || return 0
+  chmod 600 "$tol_f" 2>/dev/null || true
+  tol_size=$(wc -c < "$tol_f" 2>/dev/null || echo 0)
+  case "$tol_size" in ''|*[!0-9]*) tol_size=0;; esac
+  if [ "$tol_size" -gt 1048576 ]; then
+    if tail -c 262144 "$tol_f" > "$tol_f.trim.$$" 2>/dev/null; then
+      cat "$tol_f.trim.$$" > "$tol_f" 2>/dev/null || true
+      chmod 600 "$tol_f" 2>/dev/null || true
+    fi
+    rm -f "$tol_f.trim.$$"
+  fi
+}
+
+# runtime.env 在面板可写的数据目录里，绝不能被 root 脚本 source
+# 执行：只按白名单键逐行解析键值，值里的 $(...)、反引号、$变量
+# 一律当普通文字。兼容既有格式：单引号（sq 转义）、双引号、
+# 未加引号（旧哈希含 $600000）、export 前缀、等号两侧空格、
+# 行尾注释；不在白名单的键直接忽略。
+_re_cr=$(printf '\r')
+runtime_env_unquote(){
+  reu_raw=$1; reu_value=''
+  while case $reu_raw in ' '*|'	'*) true;; *) false;; esac; do reu_raw=${reu_raw#?}; done
+  while [ -n "$reu_raw" ]; do
+    case $reu_raw in
+      ' '*|'	'*) break;;
+      "'"*)
+        reu_raw=${reu_raw#?}
+        case $reu_raw in
+          *"'"*) reu_value=$reu_value${reu_raw%%"'"*}; reu_raw=${reu_raw#*"'"};;
+          *) reu_value=$reu_value$reu_raw; reu_raw='';;
+        esac;;
+      '"'*)
+        reu_raw=${reu_raw#?}
+        while [ -n "$reu_raw" ]; do
+          case $reu_raw in
+            '"'*) reu_raw=${reu_raw#?}; break;;
+            '\'*)
+              reu_rest=${reu_raw#?}
+              case $reu_rest in
+                '"'|'\'|'$'|'`') reu_value=$reu_value${reu_rest%"${reu_rest#?}"}; reu_raw=${reu_rest#?};;
+                '') reu_value="$reu_value\\"; reu_raw='';;
+                *) reu_value="$reu_value\\"; reu_raw=$reu_rest;;
+              esac;;
+            *) reu_rest=${reu_raw#?}; reu_value=$reu_value${reu_raw%"$reu_rest"}; reu_raw=$reu_rest;;
+          esac
+        done;;
+      '\'*)
+        reu_rest=${reu_raw#?}
+        if [ -n "$reu_rest" ]; then reu_value=$reu_value${reu_rest%"${reu_rest#?}"}; reu_raw=${reu_rest#?}; else reu_raw=''; fi;;
+      *) reu_rest=${reu_raw#?}; reu_value=$reu_value${reu_raw%"$reu_rest"}; reu_raw=$reu_rest;;
+    esac
+  done
+}
+load_runtime_env(){
+  [ -r "$1" ] || return 1
+  while IFS= read -r lre_line || [ -n "$lre_line" ]; do
+    lre_line=${lre_line%"$_re_cr"}
+    lre_line=$(printf '%s' "$lre_line" | sed 's/^[[:space:]]*//')
+    case $lre_line in ''|'#'*) continue;; esac
+    case $lre_line in 'export '*) lre_line=${lre_line#export }; lre_line=$(printf '%s' "$lre_line" | sed 's/^[[:space:]]*//');; esac
+    case $lre_line in *=*) ;; *) continue;; esac
+    lre_key=${lre_line%%=*}; lre_raw=${lre_line#*=}
+    lre_key=$(printf '%s' "$lre_key" | sed 's/[[:space:]]*$//')
+    case $lre_key in KOTAUI_AUTO_UPDATE) ;; *) continue;; esac
+    runtime_env_unquote "$lre_raw"
+    case $lre_key in
+      KOTAUI_AUTO_UPDATE) KOTAUI_AUTO_UPDATE_FILE=$reu_value;;
+    esac
+  done < "$1"
+}
+# 读取 runtime.env 里的开关（白名单解析，不 source 执行）。
+KOTAUI_AUTO_UPDATE_FILE=''
+load_runtime_env "$RUNTIME_ENV" || true
 KOTAUI_AUTO_UPDATE="${KOTAUI_AUTO_UPDATE:-$KOTAUI_AUTO_UPDATE_FILE}"
 if [ "${KOTAUI_AUTO_UPDATE:-1}" = "0" ]; then
   log '自动更新已关闭（KOTAUI_AUTO_UPDATE=0），跳过本次检查。'
@@ -122,7 +200,7 @@ PYEOF
 # 标记变化且分类规则正在使用时，会重写配置并重启核心让新规则生效。
 update_relay_rule_sets() {
   dir="$DATA_DIR/rule-sets"
-  mkdir -p "$dir" || return 0
+  install -d -m 700 "$dir" || return 1
   names="netflix disney youtube openai anthropic deepseek steam epicgames playstation xbox twitter instagram facebook hbo primevideo apple tiktok twitch spotify telegram dropbox onedrive google microsoft"
   stamp="$dir/.last-fetch"
   now=$(date +%s)
@@ -151,7 +229,7 @@ update_relay_rule_sets() {
       wget -q -T 30 -O "$tmp" "$url" 2>/dev/null || { rm -f "$tmp"; failed=1; log "规则集 geosite-$name 下载失败，保留旧文件。"; continue; }
     else
       log '规则集更新跳过：系统里没有 curl 或 wget。'
-      return 0
+      return 1
     fi
     # 内容校验不过（源站异常/被劫持返回 HTML、文本、截断数据）
     # 绝不替换旧规则集，也不更新 .last-fetch，下次检查重试。
@@ -184,6 +262,8 @@ update_relay_rule_sets() {
     fi
     log '规则集已更新。'
   fi
+  # 任一规则集失败返回非零，调用方纳入退出码让失败可见。
+  [ "$failed" = 0 ]
 }
 
 # 与手动更新共用一把锁做版本比对，避免和正在跑的更新撞；
@@ -193,7 +273,8 @@ update_relay_rule_sets() {
 # 否则整个脚本的标准错误都会被吞掉（之前失败原因就是这么没的）。
 lock_held=0
 if ! command -v flock >/dev/null 2>&1; then
-  # 锁失效不能静默：写进日志，kota 更新时会尝试补装 flock。
+  # 锁失效不能静默：写进日志。判版只读可继续，但日志轮转跳过，
+  # 真正更新时 kota 会先补装 flock、拿不到锁就拒绝无锁更新。
   log '警告：未找到 flock，更新互斥锁未生效，请安装 flock（Alpine）或 util-linux（Debian/Ubuntu）。'
 elif { exec 9>"$DATA_DIR/update.lock"; } 2>/dev/null; then
   if ! flock -n 9 2>/dev/null; then
@@ -201,47 +282,100 @@ elif { exec 9>"$DATA_DIR/update.lock"; } 2>/dev/null; then
     exit 0
   fi
   lock_held=1
+else
+  log '警告：无法打开更新锁文件，跳过日志轮转，更新时将由 kota 拿锁或拒绝。'
 fi
 
-trim_log autoupdate.log
-trim_log update.log
+# 日志轮转只在持有更新锁时做，避免和正在跑的更新撞。
+if [ "$lock_held" = 1 ]; then
+  trim_log autoupdate.log
+  trim_log update.log
+  trim_openrc_log /var/log/kotaui.log
+  trim_openrc_log /var/log/kotaui-singbox.log
+fi
 # cert-renew.log 由 kota-cert-renew 在自己的续签锁内轮转。
 
 need_update=0
+check_failed=0
 remote=''
 installed=''
 if ! command -v git >/dev/null 2>&1; then
-  log '未找到 git，无法检查更新（成品安装也需要 git 判版），跳过本次更新检查。'
+  log '未找到 git，无法检查更新（成品安装也需要 git 判版），本次检查失败。'
+  check_failed=1
 else
   remote=$(run_timeout 60 git ls-remote "$REPO_URL" HEAD 2>/dev/null | awk 'NR==1{print $1}')
   case "$remote" in *[!0-9a-f]*|'') remote='';; esac
   if [ "${#remote}" -ne 40 ]; then remote=''; fi
   if [ -z "$remote" ]; then
-    log '无法获取仓库最新提交（网络或仓库不可达），跳过本次更新检查。'
+    log '无法获取仓库最新提交（网络或仓库不可达），本次检查失败，下次重试。'
+    check_failed=1
   else
     [ -r "$COMMIT_FILE" ] && installed=$(tr -d '[:space:]' < "$COMMIT_FILE")
+    case "$installed" in *[!0-9a-f]*) installed='';; esac
+    if [ "${#installed}" -ne 40 ]; then installed=''; fi
     if [ -n "$installed" ] && [ "$installed" = "$remote" ]; then
       log "已是最新提交 $remote，无需更新。"
-    else
+    elif [ -z "$installed" ]; then
       need_update=1
+    elif [ "$REPO_URL" != 'https://github.com/ptfpwcpzy/KotaUI.git' ]; then
+      # 自定义仓库无法用 GitHub API 判祖先关系，环境由 root 设置，按旧逻辑更新。
+      need_update=1
+    else
+      # 远端回退（force push 到旧提交/分叉）不自动降级：用
+      # GitHub compare API 确认远端确实是已安装提交的后代
+      # （status=ahead）才更新；behind/diverged 拒绝并记录，
+      # 判不出来（API 不可达/已安装提交不在仓库）本次失败重试，
+      # 绝不盲目装一个可能更旧的版本。手动 kota update 不受此限。
+      compare_status=''
+      if command -v curl >/dev/null 2>&1; then
+        compare_status=$(curl -fsSL --connect-timeout 10 --max-time 30 --max-filesize 4194304 \
+          "https://api.github.com/repos/ptfpwcpzy/KotaUI/compare/$installed...$remote?per_page=1" 2>/dev/null \
+          | grep -o '"status"[[:space:]]*:[[:space:]]*"[a-z]*"' | head -n 1 | sed 's/.*"\([a-z]*\)"$/\1/')
+      fi
+      case "$compare_status" in
+        ahead) need_update=1;;
+        identical) log "已是最新提交 $remote，无需更新。";;
+        behind|diverged)
+          log "仓库最新提交 $remote 不是已安装提交 $installed 的后代（$compare_status），疑似远端回退，拒绝自动降级；如需降级请手动运行 kota update。"
+          ;;
+        *)
+          log "无法确认仓库最新提交 $remote 与已安装提交 $installed 的关系，本次检查失败，下次重试。"
+          check_failed=1
+          ;;
+      esac
     fi
   fi
 fi
 
 if [ "$lock_held" = 1 ]; then { exec 9>&-; } 2>/dev/null || true; lock_held=0; fi
 
-update_relay_rule_sets
+rules_rc=0
+update_relay_rule_sets || rules_rc=$?
+if [ "$rules_rc" -ne 0 ]; then
+  log '规则集更新有失败项，保留旧文件，下次检查重试。'
+fi
 
-[ "$need_update" = 1 ] || exit 0
+if [ "$need_update" != 1 ]; then
+  # 检查/规则集失败返回非零，让 systemd unit 进入 failed 状态
+  # 可见，不再恒 exit 0 把失败埋在日志里。
+  if [ "$check_failed" = 1 ] || [ "$rules_rc" -ne 0 ]; then exit 1; fi
+  exit 0
+fi
 
 # 拉规则集期间可能有手动更新开始：再探一次锁，忙就跳过，
 # 不和手动更新抢（它更新到的也是同一个最新提交）。
-if command -v flock >/dev/null 2>&1 && { exec 9>"$DATA_DIR/update.lock"; } 2>/dev/null; then
-  if ! flock -n 9 2>/dev/null; then
-    log '已有更新任务在运行，跳过本次自动更新。'
-    exit 0
+# flock 在但锁文件打不开时拒绝继续，不无锁更新。
+if command -v flock >/dev/null 2>&1; then
+  if { exec 9>"$DATA_DIR/update.lock"; } 2>/dev/null; then
+    if ! flock -n 9 2>/dev/null; then
+      log '已有更新任务在运行，跳过本次自动更新。'
+      exit 0
+    fi
+    { exec 9>&-; } 2>/dev/null || true
+  else
+    log '无法打开更新锁文件，拒绝无锁自动更新。'
+    exit 1
   fi
-  { exec 9>&-; } 2>/dev/null || true
 fi
 
 log "发现新提交：已安装 ${installed:-（无记录）}，仓库最新 $remote，开始自动更新。"
@@ -260,4 +394,5 @@ else
 fi
 # 失败要返回非零，让 systemd 的 unit 进入 failed 状态；
 # 以前这里恒 exit 0，失败只留在日志里，systemctl status 永远显示成功。
-exit "$rc"
+if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+exit "$rules_rc"

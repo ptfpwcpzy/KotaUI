@@ -8,21 +8,84 @@ case "$timeout" in ''|*[!0-9]*) timeout=30;; esac
 [ "$timeout" -gt 0 ] || timeout=30
 [ -r "$runtime_env" ] || { printf '%s\n' "未找到 KotaUI 运行配置：$runtime_env" >&2; exit 1; }
 
-# source 时关 set -u（旧版未加引号哈希行含 $600000 会让 source
-# 直接报错，核心永远等不到配置）；内部变量先存后恢复。
-_ws_runtime_env=$runtime_env; _ws_timeout=$timeout
-set -a; set +u; . "$runtime_env"; set -u; set +a
-runtime_env=$_ws_runtime_env; timeout=$_ws_timeout
-unset _ws_runtime_env _ws_timeout
-# 旧 runtime.env 里的路径变量不能带偏子进程：导出值归一化到固定路径。
+# runtime.env 在面板可写的数据目录里，绝不能被 root 脚本 source
+# 执行：只按白名单键逐行解析键值，值里的 $(...)、反引号、$变量
+# 一律当普通文字。兼容既有格式：单引号（sq 转义）、双引号、
+# 未加引号（旧哈希含 $600000）、export 前缀、等号两侧空格、
+# 行尾注释；不在白名单的键直接忽略。
+_re_cr=$(printf '\r')
+runtime_env_unquote(){
+  reu_raw=$1; reu_value=''
+  while case $reu_raw in ' '*|'	'*) true;; *) false;; esac; do reu_raw=${reu_raw#?}; done
+  while [ -n "$reu_raw" ]; do
+    case $reu_raw in
+      ' '*|'	'*) break;;
+      "'"*)
+        reu_raw=${reu_raw#?}
+        case $reu_raw in
+          *"'"*) reu_value=$reu_value${reu_raw%%"'"*}; reu_raw=${reu_raw#*"'"};;
+          *) reu_value=$reu_value$reu_raw; reu_raw='';;
+        esac;;
+      '"'*)
+        reu_raw=${reu_raw#?}
+        while [ -n "$reu_raw" ]; do
+          case $reu_raw in
+            '"'*) reu_raw=${reu_raw#?}; break;;
+            '\'*)
+              reu_rest=${reu_raw#?}
+              case $reu_rest in
+                '"'|'\'|'$'|'`') reu_value=$reu_value${reu_rest%"${reu_rest#?}"}; reu_raw=${reu_rest#?};;
+                '') reu_value="$reu_value\\"; reu_raw='';;
+                *) reu_value="$reu_value\\"; reu_raw=$reu_rest;;
+              esac;;
+            *) reu_rest=${reu_raw#?}; reu_value=$reu_value${reu_raw%"$reu_rest"}; reu_raw=$reu_rest;;
+          esac
+        done;;
+      '\'*)
+        reu_rest=${reu_raw#?}
+        if [ -n "$reu_rest" ]; then reu_value=$reu_value${reu_rest%"${reu_rest#?}"}; reu_raw=${reu_rest#?}; else reu_raw=''; fi;;
+      *) reu_rest=${reu_raw#?}; reu_value=$reu_value${reu_raw%"$reu_rest"}; reu_raw=$reu_rest;;
+    esac
+  done
+}
+load_runtime_env(){
+  [ -r "$1" ] || return 1
+  while IFS= read -r lre_line || [ -n "$lre_line" ]; do
+    lre_line=${lre_line%"$_re_cr"}
+    lre_line=$(printf '%s' "$lre_line" | sed 's/^[[:space:]]*//')
+    case $lre_line in ''|'#'*) continue;; esac
+    case $lre_line in 'export '*) lre_line=${lre_line#export }; lre_line=$(printf '%s' "$lre_line" | sed 's/^[[:space:]]*//');; esac
+    case $lre_line in *=*) ;; *) continue;; esac
+    lre_key=${lre_line%%=*}; lre_raw=${lre_line#*=}
+    lre_key=$(printf '%s' "$lre_key" | sed 's/[[:space:]]*$//')
+    case $lre_key in KOTAUI_SINGBOX_BIN|KOTAUI_SINGBOX_CONFIG) ;; *) continue;; esac
+    runtime_env_unquote "$lre_raw"
+    case $lre_key in
+      KOTAUI_SINGBOX_BIN) KOTAUI_SINGBOX_BIN=$reu_value;;
+      KOTAUI_SINGBOX_CONFIG) KOTAUI_SINGBOX_CONFIG=$reu_value;;
+    esac
+  done < "$1"
+}
+
+KOTAUI_SINGBOX_BIN=${KOTAUI_SINGBOX_BIN:-}
+KOTAUI_SINGBOX_CONFIG=${KOTAUI_SINGBOX_CONFIG:-}
+load_runtime_env "$runtime_env" || { printf '%s\n' "读取 KotaUI 运行配置失败：$runtime_env" >&2; exit 1; }
+# 生产路径（默认 runtime.env）核心与配置固定：runtime.env 在
+# 面板可写目录，不能决定 root 执行哪个程序。只有调用方显式把
+# KOTAUI_RUNTIME_ENV 指向别处（测试/开发）时才认文件里的路径。
+if [ "$runtime_env" = /var/lib/kotaui/runtime.env ]; then
+  core=/opt/kotaui/sing-box-v2ray
+  config=/var/lib/kotaui/sing-box/config.json
+else
+  core=${KOTAUI_SINGBOX_BIN:-/opt/kotaui/sing-box-v2ray}
+  config=${KOTAUI_SINGBOX_CONFIG:-/var/lib/kotaui/sing-box/config.json}
+fi
+unset KOTAUI_SINGBOX_BIN KOTAUI_SINGBOX_CONFIG
+unset KOTAUI_ADMIN_PASSWORD KOTAUI_ADMIN_PASSWORD_HASH
 KOTAUI_DATA_DIR=/var/lib/kotaui
 KOTAUI_RUNTIME_ENV=$runtime_env
+export KOTAUI_DATA_DIR KOTAUI_RUNTIME_ENV
 unset KOTAUI_PREFIX KOTAUI_BIN_DIR
-# 管理员密码/哈希不传给核心进程。
-unset KOTAUI_ADMIN_PASSWORD KOTAUI_ADMIN_PASSWORD_HASH
-
-core=${KOTAUI_SINGBOX_BIN:-/usr/local/bin/sing-box}
-config=${KOTAUI_SINGBOX_CONFIG:-/var/lib/kotaui/sing-box/config.json}
 [ -x "$core" ] || { printf '%s\n' "未找到 sing-box 核心：$core" >&2; exit 1; }
 
 attempt=0

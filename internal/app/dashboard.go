@@ -336,7 +336,11 @@ func (a *App) serviceAction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if parts[0] == "singbox" && (parts[1] == "restart" || parts[1] == "start") {
-		if err := a.controlManagedSingBox(parts[1]); err != nil {
+		// 与配置变更共用统一锁：不能在提交/回滚中途把核心重启到半成品配置。
+		a.mutateMu.Lock()
+		err := a.controlManagedSingBox(parts[1])
+		a.mutateMu.Unlock()
+		if err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": "sing-box 核心操作失败：" + err.Error()})
 			return
 		}
@@ -350,6 +354,11 @@ func (a *App) serviceAction(w http.ResponseWriter, r *http.Request) {
 			_, _ = runServiceCommand(unit, parts[1])
 		}()
 		return
+	}
+	// singbox stop 同样串行化；panel 操作与配置无关，不占锁。
+	if parts[0] == "singbox" {
+		a.mutateMu.Lock()
+		defer a.mutateMu.Unlock()
 	}
 	if output, err := runServiceCommand(unit, parts[1]); err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": strings.TrimSpace(string(output))})

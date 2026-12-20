@@ -1,25 +1,33 @@
 #!/sbin/openrc-run
 name="KotaUI sing-box"
+# runtime.env 在面板可写的数据目录，绝不 source 执行；核心
+# 路径与配置固定，不由该文件决定 root 执行哪个程序。
 runtime_env=/var/lib/kotaui/runtime.env
-[ -r /etc/conf.d/kotaui ] && . /etc/conf.d/kotaui
-runtime_env=${KOTAUI_RUNTIME_ENV:-$runtime_env}
-[ -r "$runtime_env" ] && set -a && . "$runtime_env" && set +a
-# 旧 runtime.env 里的路径变量不能带偏核心：导出值归一化到固定路径。
+KOTAUI_RUNTIME_ENV=$runtime_env
 KOTAUI_DATA_DIR=/var/lib/kotaui
+export KOTAUI_RUNTIME_ENV KOTAUI_DATA_DIR
 unset KOTAUI_PREFIX KOTAUI_BIN_DIR
-command="${KOTAUI_SINGBOX_BIN:-/usr/local/bin/sing-box}"
-command_args="run -c ${KOTAUI_SINGBOX_CONFIG:-/var/lib/kotaui/sing-box/config.json}"
-# 核心不需要管理员密码/哈希，不导出给它。
 unset KOTAUI_ADMIN_PASSWORD KOTAUI_ADMIN_PASSWORD_HASH
-command_background="yes"
+unset LD_PRELOAD LD_LIBRARY_PATH
+# supervise-daemon 崩溃自动拉起（与 systemd Restart=on-failure
+# 对齐）：respawn_max=0 为不限次数，间隔 2 秒防崩溃刷屏。
+supervisor=supervise-daemon
+respawn_delay=2
+respawn_max=0
+command="/opt/kotaui/sing-box-v2ray"
+command_args="run -c /var/lib/kotaui/sing-box/config.json"
 pidfile="/run/kotaui-singbox.pid"
 command_user="root"
+umask=077
 output_log="/var/log/kotaui-singbox.log"
 error_log="/var/log/kotaui-singbox.log"
 
 start_pre() {
 	[ -r "$runtime_env" ] || { eerror "未找到 KotaUI 运行配置：$runtime_env"; return 1; }
 	[ -x "$command" ] || { eerror "未找到 sing-box 核心：$command"; return 1; }
+	install -d -m 700 /var/lib/kotaui 2>/dev/null || true
+	( umask 077; >> /var/log/kotaui-singbox.log ) 2>/dev/null || true
+	chmod 600 /var/log/kotaui-singbox.log 2>/dev/null || true
 	/usr/local/lib/kotaui/kotaui-wait-singbox-config || { eerror "sing-box 配置未在等待时间内就绪"; return 1; }
 }
 

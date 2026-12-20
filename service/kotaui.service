@@ -5,8 +5,12 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-EnvironmentFile=/var/lib/kotaui/runtime.env
+# 不用 EnvironmentFile 灌 runtime.env：该文件在面板可写目录，
+# 灌进环境可注入 LD_PRELOAD 等变量让 root 面板加载任意代码；
+# 面板自己按白名单解析 runtime.env 文件。
+Environment=KOTAUI_DATA_DIR=/var/lib/kotaui
 ExecStart=/opt/kotaui/kotaui
+UMask=0077
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true

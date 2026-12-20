@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
@@ -208,4 +209,29 @@ func (a *App) relayPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("cache-control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]string{"password": a.store.Snapshot().Settings.Relay.Password})
+}
+
+// rotateRelayPassword 轮换落地机中转密码：生成 16 字节随机新密码，
+// 经 mutate 提交并重启核心（失败自动回滚），新密码只在响应里下发
+// 一次。轮换后中转机那边必须填新密码才能连。中转机角色不允许在
+// 本机轮换（密码是落地机发的，本地改了只会断连）。
+func (a *App) rotateRelayPassword(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w)
+		return
+	}
+	w.Header().Set("cache-control", "no-store")
+	password := config.RandomHex(16)
+	err := a.mutate(func(s *config.State) error {
+		if s.Settings.Relay.Role != "landing" {
+			return errors.New("只有落地机可以轮换中转密码")
+		}
+		s.Settings.Relay.Password = password
+		return nil
+	})
+	if err != nil {
+		badRequest(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"password": password})
 }

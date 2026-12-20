@@ -1,10 +1,10 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -18,7 +18,8 @@ import (
 
 // 回程路由：打开主页时从服务器向看面板的人的 IP 做一次路由追踪，
 // 画在世界地图上。只测一次，不做后台定时探测；5 分钟内重复打开直接用缓存。
-// 保持轻量：最多 20 跳，每跳最多等 1 秒，整体 25 秒封顶；定位只调一次免费接口批量查。
+// 保持轻量：最多 20 跳，每跳最多等 1 秒，整体 25 秒封顶；定位走
+// HTTPS 免费接口（ip-api 免费版只有 HTTP，故换 ipwho.is），并发封顶。
 
 type routeHop struct {
 	IP    string  `json:"ip"`
@@ -42,6 +43,9 @@ const (
 var (
 	routeCacheMu sync.Mutex
 	routeCache   = map[string]routeCacheEntry{}
+	// routeTraceSem 限制同时进行的路由追踪数，防多来源并发把
+	// traceroute 进程和定位请求一起放大。
+	routeTraceSem = make(chan struct{}, 2)
 
 	errNoTraceroute = errors.New("服务器缺少 traceroute 工具，请执行 apt install -y traceroute 后重试")
 	errTraceFailed  = errors.New("路由探测失败，请稍后重试")
@@ -65,6 +69,13 @@ func (a *App) routeTrace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	routeCacheMu.Unlock()
+	select {
+	case routeTraceSem <- struct{}{}:
+		defer func() { <-routeTraceSem }()
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"error": "路由探测正在进行，请稍后重试"})
+		return
+	}
 	result, err := traceRoute(target)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"error": err.Error()})
@@ -296,25 +307,57 @@ func chineseName(g ipGeo) string {
 
 var geoClient = &http.Client{Timeout: 5 * time.Second}
 
-// 查服务器自己的公网位置：不传 IP 时 ip-api 返回调用方自己的位置。
-func geolocateSelf(ctx context.Context) (float64, float64) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://ip-api.com/json/?fields=status,lat,lon", nil)
+// ipwhoResponse 是 ipwho.is 的响应格式（HTTPS 免费接口）。
+type ipwhoResponse struct {
+	IP        string  `json:"ip"`
+	Success   bool    `json:"success"`
+	Country   string  `json:"country"`
+	Region    string  `json:"region"`
+	City      string  `json:"city"`
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+}
+
+func (r ipwhoResponse) toIPGeo() ipGeo {
+	status := "fail"
+	if r.Success {
+		status = "success"
+	}
+	return ipGeo{Status: status, Lat: r.Latitude, Lon: r.Longitude, City: r.City, RegionName: r.Region, Country: r.Country, Query: r.IP}
+}
+
+// geolocateOne 查单个 IP（空字符串查服务器自身公网位置）。
+func geolocateOne(ctx context.Context, ip string) (ipGeo, bool) {
+	url := "https://ipwho.is/" + ip + "?fields=ip,success,country,region,city,latitude,longitude"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return 0, 0
+		return ipGeo{}, false
 	}
 	resp, err := geoClient.Do(req)
 	if err != nil {
-		return 0, 0
+		return ipGeo{}, false
 	}
 	defer resp.Body.Close()
-	var g ipGeo
-	if err := json.NewDecoder(resp.Body).Decode(&g); err != nil || g.Status != "success" {
+	if resp.StatusCode != http.StatusOK {
+		return ipGeo{}, false
+	}
+	var decoded ipwhoResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&decoded); err != nil || !decoded.Success {
+		return ipGeo{}, false
+	}
+	return decoded.toIPGeo(), true
+}
+
+// 查服务器自己的公网位置：不传 IP 时接口返回调用方自己的位置。
+func geolocateSelf(ctx context.Context) (float64, float64) {
+	g, ok := geolocateOne(ctx, "")
+	if !ok {
 		return 0, 0
 	}
 	return g.Lat, g.Lon
 }
 
-// 批量查每一跳的位置（免费接口，一次最多 100 个）。
+// geolocateBatch 并发查每一跳的位置，并发上限 4，内网 IP 不查。
 func geolocateBatch(ctx context.Context, ips []string) map[string]ipGeo {
 	out := map[string]ipGeo{}
 	public := make([]string, 0, len(ips))
@@ -323,33 +366,39 @@ func geolocateBatch(ctx context.Context, ips []string) map[string]ipGeo {
 			public = append(public, ip)
 		}
 	}
-	if len(public) == 0 {
-		return out
-	}
-	queries := make([]map[string]any, 0, len(public))
+	sem := make(chan struct{}, 4)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
 	for _, ip := range public {
-		queries = append(queries, map[string]any{"query": ip, "fields": "status,lat,lon,city,regionName,country,query", "lang": "zh-CN"})
+		wg.Add(1)
+		go func(ip string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			g, ok := geolocateOne(ctx, ip)
+			if !ok {
+				return
+			}
+			if g.Query == "" {
+				g.Query = ip
+			}
+			mu.Lock()
+			out[g.Query] = g
+			// 接口回显的 IP 形式可能与查询不同（如 IPv6 压缩），
+			// 两个键都存，展示层按跳的 IP 能查到。
+			out[ip] = g
+			mu.Unlock()
+		}(ip)
 	}
-	body, _ := json.Marshal(queries)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://ip-api.com/batch", bytes.NewReader(body))
-	if err != nil {
-		return out
-	}
-	req.Header.Set("content-type", "application/json")
-	resp, err := geoClient.Do(req)
-	if err != nil {
-		return out
-	}
-	defer resp.Body.Close()
-	var list []ipGeo
-	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
-		return out
-	}
-	return geoByQuery(list)
+	wg.Wait()
+	return out
 }
 
-// geoByQuery 按响应自带的 query 字段配对：批量接口不保证返回顺序，
-// 按下标配对会把位置安到错误的跳上。没有 query 的条目直接丢弃。
+// geoByQuery 按响应自带的 query 字段配对：没有 query 的条目直接丢弃。
 func geoByQuery(list []ipGeo) map[string]ipGeo {
 	out := map[string]ipGeo{}
 	for _, g := range list {

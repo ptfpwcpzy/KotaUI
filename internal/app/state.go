@@ -19,8 +19,18 @@ func (a *App) mutate(fn func(*config.State) error) error {
 	if a.settingsApplyInProgress() {
 		return errors.New("设置正在应用，暂不能修改配置")
 	}
+	// mutateMu 是配置变更的统一锁：提交、写核心配置、重启、回滚
+	// 全程持有，设置应用/流量重载/月翻转/规则集重启/服务操作都走
+	// 同一把锁，不会出现两条路径互相覆盖配置或回滚掉对方的改动。
 	a.mutateMu.Lock()
 	defer a.mutateMu.Unlock()
+	// 拿锁后复查：等锁期间更新/设置应用可能刚启动。
+	if a.updateIsRunning() {
+		return errors.New("面板更新正在执行，暂不能修改配置")
+	}
+	if a.settingsApplyInProgress() {
+		return errors.New("设置正在应用，暂不能修改配置")
+	}
 	previous := a.store.Snapshot()
 	if err := a.commitConfigMutation(fn); err != nil {
 		return err
@@ -88,6 +98,14 @@ func mergeRollbackState(previous, current config.State) config.State {
 // never affects the generated core config, e.g. the daily usage rollover,
 // so routine accounting doesn't drop active connections.
 func (a *App) persistStateOnly(fn func(*config.State) error) error {
+	if a.updateIsRunning() {
+		return errors.New("面板更新正在执行，暂不能修改配置")
+	}
+	if a.settingsApplyInProgress() {
+		return errors.New("设置正在应用，暂不能修改配置")
+	}
+	a.mutateMu.Lock()
+	defer a.mutateMu.Unlock()
 	if a.updateIsRunning() {
 		return errors.New("面板更新正在执行，暂不能修改配置")
 	}

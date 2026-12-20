@@ -60,6 +60,44 @@ func newTrafficShaper() *trafficShaper {
 	}
 }
 
+// CleanupStale 启动时探测并清理上次进程残留的限速规则：面板被杀或
+// 重启后 applied 记忆丢失，内核里的 HTB 还在限速，而 Sync 空集是
+// noop，残留会一直留着。只拆能确认是我们建的（主网卡 htb 1: 根、
+// ifb0 htb 2: 根）；别人的 qdisc 一律不动。本进程已生效规则时跳过
+// （清理与同步共用同一把锁，不会拆掉刚建好的规则）。
+func (s *trafficShaper) CleanupStale() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.applied) > 0 {
+		return nil
+	}
+	iface, err := s.detectInterface()
+	if err != nil {
+		return err
+	}
+	s.iface = iface
+	out, err := s.run("tc", "qdisc", "show", "dev", iface)
+	if err != nil {
+		return fmt.Errorf("读取网卡 %s 的 tc 状态失败：%w", iface, err)
+	}
+	ours := strings.Contains(out, "htb 1:") && strings.Contains(out, " root ")
+	if ours {
+		return s.teardownLocked()
+	}
+	// 主网卡不是我们的：只看 ifb0 上有没有我们残留的 htb 2:。
+	ifbOut, err := s.run("tc", "qdisc", "show", "dev", shaperIFBDevice)
+	if err != nil {
+		return nil // ifb0 不存在即无残留
+	}
+	if strings.Contains(ifbOut, "htb 2:") && strings.Contains(ifbOut, " root ") {
+		delOut, err := s.run("tc", "qdisc", "del", "dev", shaperIFBDevice, "root")
+		if err != nil && !teardownAlreadyGone(delOut) {
+			return fmt.Errorf("清理 ifb0 残留限速失败：%s", strings.TrimSpace(delOut))
+		}
+	}
+	return nil
+}
+
 func (s *trafficShaper) HasApplied() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

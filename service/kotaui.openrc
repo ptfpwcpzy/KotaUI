@@ -1,19 +1,23 @@
 #!/sbin/openrc-run
 name="KotaUI"
+# runtime.env 在面板可写的数据目录，绝不 source 执行；面板
+# 自己按白名单解析该文件，这里只传固定数据目录。
 runtime_env=/var/lib/kotaui/runtime.env
-[ -r /etc/conf.d/kotaui ] && . /etc/conf.d/kotaui
-runtime_env=${KOTAUI_RUNTIME_ENV:-$runtime_env}
-[ -r "$runtime_env" ] && set -a && . "$runtime_env" && set +a
-# 旧 runtime.env 里的路径变量不能带偏面板：导出值归一化到固定路径。
+KOTAUI_RUNTIME_ENV=$runtime_env
 KOTAUI_DATA_DIR=/var/lib/kotaui
+export KOTAUI_RUNTIME_ENV KOTAUI_DATA_DIR
 unset KOTAUI_PREFIX KOTAUI_BIN_DIR
-# 密码/哈希不经环境传给面板：面板自己读 runtime.env 文件，
-# 避免未加引号的旧哈希行被 shell 展开成错值覆盖文件值。
 unset KOTAUI_ADMIN_PASSWORD KOTAUI_ADMIN_PASSWORD_HASH
+unset LD_PRELOAD LD_LIBRARY_PATH
+# supervise-daemon 崩溃自动拉起（与 systemd Restart=on-failure
+# 对齐）：respawn_max=0 为不限次数，间隔 3 秒防崩溃刷屏。
+supervisor=supervise-daemon
+respawn_delay=3
+respawn_max=0
 command="/opt/kotaui/kotaui"
-command_background="yes"
 pidfile="/run/kotaui.pid"
 command_user="root"
+umask=077
 output_log="/var/log/kotaui.log"
 error_log="/var/log/kotaui.log"
 
@@ -25,4 +29,7 @@ depend() {
 start_pre() {
   [ -r "$runtime_env" ] || { eerror "未找到 KotaUI 运行配置：$runtime_env"; return 1; }
   [ -x "$command" ] || { eerror "未找到 KotaUI 面板程序：$command"; return 1; }
+  install -d -m 700 /var/lib/kotaui 2>/dev/null || true
+  ( umask 077; >> /var/log/kotaui.log ) 2>/dev/null || true
+  chmod 600 /var/log/kotaui.log 2>/dev/null || true
 }

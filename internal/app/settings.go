@@ -87,7 +87,7 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 			serverError(w, errors.New("维护任务正在执行，暂不能保存设置"))
 			return
 		}
-		a.mu.Lock()
+		a.mutateMu.Lock()
 		err := a.store.Update(func(s *config.State) error {
 			if incoming.RealityCandidates != nil {
 				s.Settings.RealityCandidates = incoming.RealityCandidates
@@ -98,7 +98,7 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 			applyDashboardSettings(&s.Settings, incoming)
 			return nil
 		})
-		a.mu.Unlock()
+		a.mutateMu.Unlock()
 		if err != nil {
 			serverError(w, err)
 			return
@@ -432,7 +432,7 @@ func (a *App) normalizeRelay(incoming config.RelaySettings) (config.RelaySetting
 		if previous.Role == "landing" && previous.Password != "" {
 			relay.Password = previous.Password
 		} else {
-			relay.Password = config.RandomHex(7)
+			relay.Password = config.RandomHex(16) // 16 字节随机（32 hex），旧版 7 字节太短
 		}
 	}
 	if err := a.validateRelayLanding(relay, snapshot); err != nil {
