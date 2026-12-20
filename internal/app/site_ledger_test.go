@@ -293,8 +293,8 @@ func TestBuildSiteRankingMerge(t *testing.T) {
 	if fb.Name != "Facebook" || fb.Bytes != 10 {
 		t.Errorf("facebook row = %+v, want Facebook/10", fb)
 	}
-	if priv.Name != "5224210.xyz" || priv.Domain != "" || priv.Icon != "un" || priv.Bytes != 200 || priv.Duration != 12 {
-		t.Errorf("private row = %+v, want 5224210.xyz//un/200/12", priv)
+	if priv.Name != "5224210.xyz" || priv.Domain != "5224210.xyz" || priv.Icon != "un" || priv.Bytes != 200 || priv.Duration != 12 {
+		t.Errorf("private row = %+v, want 5224210.xyz/5224210.xyz/un/200/12", priv)
 	}
 	if ranking.OtherCount != 0 || ranking.OtherBytes != 0 {
 		t.Errorf("other = %d/%d, want 0/0", ranking.OtherCount, ranking.OtherBytes)
@@ -627,6 +627,9 @@ func TestBuildSiteRanking(t *testing.T) {
 	}
 	if ranking.Sites[0].Bytes <= ranking.Sites[9].Bytes {
 		t.Fatal("sites must be sorted by bytes desc")
+	}
+	if ranking.Sites[0].Domain != ranking.Sites[0].Name || ranking.Sites[0].Domain == "" {
+		t.Fatalf("unknown site row must carry its domain for the link, got %+v", ranking.Sites[0])
 	}
 	if empty := buildSiteRanking(ledger, "nobody", ""); len(empty.Sites) != 0 || empty.OtherCount != 0 {
 		t.Fatalf("unknown user must be empty, got %+v", empty)

@@ -1062,7 +1062,7 @@ func siteRowFor(key string, totals *siteTotals) siteRow {
 		return siteRow{Name: service.name, Domain: service.domain, Icon: service.icon, Bytes: totals.bytes(), Duration: totals.Duration}
 	}
 	if host, ok := strings.CutPrefix(key, "domain:"); ok {
-		return siteRow{Name: host, Domain: "", Icon: "un", Bytes: totals.bytes(), Duration: totals.Duration}
+		return siteRow{Name: host, Domain: host, Icon: "un", Bytes: totals.bytes(), Duration: totals.Duration}
 	}
 	return siteRow{Name: key, Domain: "", Icon: "un", Bytes: totals.bytes(), Duration: totals.Duration}
 }

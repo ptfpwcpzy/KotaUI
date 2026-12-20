@@ -32,8 +32,8 @@ func TestDashboardRefreshSkipsUnchangedSections(t *testing.T) {
 
 // TestHostAddressCopyOnClick 保证主机地址每个地址都能点一下复制，且拖选
 // 文字松开时不会误触发复制；没有地址时显示的“无”不带点击复制。
-// TestWeekSiteDomainOpensSite 保证流量详情里每条网站行的域名点一下就
-// 在新标签页打开该网站（不再是点一下复制，复制改走长按选中）。
+// TestWeekSiteDomainOpensSite 保证流量详情里每条网站行的图标、名称、
+// 域名整块点一下就在新标签页打开该网站。
 func TestWeekSiteDomainOpensSite(t *testing.T) {
 	raw, err := os.ReadFile("web/index.html")
 	if err != nil {
@@ -41,8 +41,8 @@ func TestWeekSiteDomainOpensSite(t *testing.T) {
 	}
 	html := string(raw)
 	for _, want := range []string{
-		`<a class="week-site-dm" href="https://${esc(s.domain)}" target="_blank" rel="noopener" title="点击打开">${esc(s.domain)}</a>`,
-		".week-site-dm{color:var(--faint);font-size:11px;text-decoration:none;margin-left:6px}",
+		`<a class="week-site-link" href="https://${esc(s.domain)}" target="_blank" rel="noopener" title="点击打开 ${esc(s.domain)}">${inner}</a>`,
+		".week-site-link{display:grid;grid-column:2/4;",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("web/index.html missing %q", want)
