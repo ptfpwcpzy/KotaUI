@@ -6,6 +6,7 @@
   const networkRefreshInterval = 2 * 60 * 1000;
   const hiddenTargets = new Set();
   let pingData = { targets: [], samples: [] };
+  let networkLoaded = false;
   let networkLoadPromise = null;
   let networkRetryAt = 0;
   let networkNextRefreshAt = 0;
@@ -117,7 +118,7 @@
       const hidden = hiddenTargets.has(target.id);
       return `<button type="button" class="network-quality-target ${hidden ? 'is-hidden' : 'active'}" data-nq-target="${window.esc(target.id)}" title="${window.esc(target.name)}"><i class="nq-dot" style="background:${colors[index % colors.length]}"></i><b class="nq-name">${window.esc(target.name)}</b><span class="nq-val"><strong>${latency}</strong><span class="nq-loss">${loss}</span></span></button>`;
     }).join('');
-    card.innerHTML = `<div class="network-quality-head"><h2>网络质量</h2><span class="sub">24 小时</span></div>${pingData.targets.length ? chart() : '<div class="nq-empty">暂无监测目标</div>'}<div class="network-quality-targets">${targets}</div>`;
+    card.innerHTML = `<div class="network-quality-head"><h2>网络质量</h2><span class="sub">24 小时</span></div>${pingData.targets.length ? chart() : `<div class="nq-empty">${networkLoaded ? '暂无监测目标' : '加载中'}</div>`}<div class="network-quality-targets">${targets}</div>`;
     card.querySelectorAll('[data-nq-target]').forEach(button => button.onclick = () => {
       const id = button.dataset.nqTarget;
       if (hiddenTargets.has(id)) hiddenTargets.delete(id); else hiddenTargets.add(id);
@@ -168,6 +169,7 @@
         const response = await fetch('/api/network-quality', { credentials: 'same-origin', cache: 'no-store', signal: controller.signal });
         if (!response.ok) { const error = new Error(`network-quality: ${response.status}`); error.status = response.status; throw error; }
         pingData = await response.json();
+        networkLoaded = true;
         if (!pingData.targets) pingData.targets = [];
         if (!pingData.samples) pingData.samples = [];
         if (!pingData.summary24h) pingData.summary24h = {};
@@ -180,7 +182,7 @@
           if (host) renderNetwork(host);
         }
       } catch (error) {
-        if (error?.status === 401) { networkNextRefreshAt = Date.now() + networkRefreshInterval; return; }
+        if (error?.status === 401) { networkNextRefreshAt = 0; return; }
         // A direct route can temporarily stall while a proxy route works.
         // Retry with backoff via a timer: nothing else polls anymore, so
         // the failed load has to schedule its own next attempt.
@@ -414,8 +416,8 @@
     // 毁，会重新挂载并拉一次数据。
     if (!host.querySelector('.network-quality-card')) {
       renderNetwork(host);
-      loadNetwork();
     }
+    loadNetwork();
     loadRouteMap();
   };
 
@@ -449,7 +451,7 @@
       const data = await response.json();
       const list = card.querySelector('#ping-target-list');
       const targets = data.targets || [];
-      list.innerHTML = targets.map(target => `<div class="nq-target-row"><div><b>${window.esc(target.name)}</b><small>${window.esc(target.address)}</small></div><button data-delete-ping="${window.esc(target.id)}">删除</button></div>`).join('') || '<div class="nq-empty">尚未添加监测目标</div>';
+      list.innerHTML = targets.map(target => `<div class="nq-target-row"><div class="nq-target-meta"><b>${window.esc(target.name)}</b><small>${window.esc(target.address)}</small></div><button class="alt" data-delete-ping="${window.esc(target.id)}">删除</button></div>`).join('') || '<div class="nq-empty">尚未添加监测目标</div>';
       list.querySelectorAll('[data-delete-ping]').forEach(button => button.onclick = async () => {
         if (!confirm('确定删除这个监测目标及其历史数据吗？')) return;
         try {
