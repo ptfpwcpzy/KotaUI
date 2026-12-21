@@ -389,7 +389,7 @@ func (a *App) dashboard(w http.ResponseWriter, _ *http.Request) {
 	if s.Settings.SiteDetailEnabled {
 		liveSites = liveSiteIcons(a.runtime.DataDir, a.runtime.StatsPort)
 	}
-	active, totalUsed, monthlyUsed, monthlyDownload := 0, int64(0), int64(0), int64(0)
+	active, totalUsed, monthlyUsed := 0, int64(0), int64(0)
 	ports := make([]int, 0, len(s.Inbounds))
 	for _, inbound := range s.Inbounds {
 		if inbound.Enabled {
@@ -402,7 +402,6 @@ func (a *App) dashboard(w http.ResponseWriter, _ *http.Request) {
 		}
 		totalUsed += client.UsedBytes
 		monthlyUsed += client.MonthlyUsedBytes
-		monthlyDownload += client.MonthlyDownloadBytes
 	}
 	certificate := certificateStatusCached(a.runtime.TLSCert, a.runtime.Domain)
 	services := []map[string]any{
@@ -419,7 +418,6 @@ func (a *App) dashboard(w http.ResponseWriter, _ *http.Request) {
 		"clientCount":         len(s.Clients),
 		"totalUsed":           totalUsed,
 		"monthlyUsed":         monthlyUsed,
-		"monthlyDownload":     monthlyDownload,
 		"subscriptionBaseURL": a.subscriptionBaseURL(s.Settings.SubscriptionPath),
 		"version":             config.Version,
 		"certificate":         certificate,

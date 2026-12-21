@@ -79,9 +79,6 @@ type Settings struct {
 	BlockBitTorrent   bool               `json:"blockBitTorrent"`
 	SiteDetailEnabled bool               `json:"siteDetailEnabled"`
 	PingTargets       []PingTarget       `json:"pingTargets,omitempty"`
-	MonthlyQuotaGB    int                `json:"monthlyQuotaGB,omitempty"`
-	BandwidthMbps     int                `json:"bandwidthMbps,omitempty"`
-	TrafficDirection  string             `json:"trafficDirection,omitempty"`
 	Relay             RelaySettings      `json:"relay"`
 	IPv6              IPv6Settings       `json:"ipv6"`
 }
@@ -198,7 +195,7 @@ func DefaultState(domain string) State {
 		{Host: "www.adobe.com", Port: 443}, {Host: "www.ibm.com", Port: 443},
 		{Host: "www.oracle.com", Port: 443}, {Host: "www.mozilla.org", Port: 443},
 	}
-	return State{Settings: Settings{Domain: domain, SubscriptionPath: "/kota-sub", RealityCandidates: candidates, OutboundStrategy: "auto", MonthlyQuotaGB: 1000, BandwidthMbps: 500, TrafficDirection: "both"}, Inbounds: []Inbound{}, Clients: []Client{}, TrafficCounters: map[string]TrafficCounters{}, Created: time.Now().UTC()}
+	return State{Settings: Settings{Domain: domain, SubscriptionPath: "/kota-sub", RealityCandidates: candidates, OutboundStrategy: "auto"}, Inbounds: []Inbound{}, Clients: []Client{}, TrafficCounters: map[string]TrafficCounters{}, Created: time.Now().UTC()}
 }
 
 func NewID() string            { return randomHex(16) }

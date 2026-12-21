@@ -314,7 +314,7 @@ func TestConfigMutationsSerialized(t *testing.T) {
 	persistDone := make(chan error, 1)
 	go func() {
 		persistDone <- a.persistStateOnly(func(s *config.State) error {
-			s.Settings.MonthlyQuotaGB = 777
+			s.Settings.SiteDetailEnabled = true
 			return nil
 		})
 	}()
@@ -331,7 +331,7 @@ func TestConfigMutationsSerialized(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings := a.store.Snapshot().Settings
-	if settings.OutboundStrategy != "prefer_ipv6" || settings.MonthlyQuotaGB != 777 {
+	if settings.OutboundStrategy != "prefer_ipv6" || !settings.SiteDetailEnabled {
 		t.Fatalf("concurrent mutations overwrote each other: %+v", settings)
 	}
 }

@@ -33,9 +33,6 @@ type publicSettings struct {
 	BlockBitTorrent   bool                      `json:"blockBitTorrent"`
 	SiteDetailEnabled bool                      `json:"siteDetailEnabled"`
 	PingTargets       []config.PingTarget       `json:"pingTargets,omitempty"`
-	MonthlyQuotaGB    int                       `json:"monthlyQuotaGB,omitempty"`
-	BandwidthMbps     int                       `json:"bandwidthMbps,omitempty"`
-	TrafficDirection  string                    `json:"trafficDirection,omitempty"`
 	Relay             publicRelaySettings       `json:"relay"`
 	IPv6              config.IPv6Settings       `json:"ipv6"`
 }
@@ -106,9 +103,6 @@ func toPublicSettings(settings config.Settings) publicSettings {
 		BlockBitTorrent:   settings.BlockBitTorrent,
 		SiteDetailEnabled: settings.SiteDetailEnabled,
 		PingTargets:       settings.PingTargets,
-		MonthlyQuotaGB:    settings.MonthlyQuotaGB,
-		BandwidthMbps:     settings.BandwidthMbps,
-		TrafficDirection:  settings.TrafficDirection,
 		Relay: publicRelaySettings{
 			Enabled:     relay.Enabled,
 			Role:        relay.Role,

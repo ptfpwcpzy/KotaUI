@@ -69,7 +69,6 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		incoming.IPv6 = &ipv6
 	}
 	current := a.store.Snapshot().Settings
-	dashboardChanged := dashboardSettingsChanged(current, incoming)
 	outboundChanged := incoming.OutboundStrategy != "" && incoming.OutboundStrategy != current.OutboundStrategy
 	candidatesChanged := incoming.RealityCandidates != nil && !reflect.DeepEqual(incoming.RealityCandidates, current.RealityCandidates)
 	blockedDomainsChanged := incoming.BlockedDomains != nil && !reflect.DeepEqual(incoming.BlockedDomains, current.BlockedDomains)
@@ -79,7 +78,7 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	siteDetailChanged := incoming.SiteDetailEnabled != nil && *incoming.SiteDetailEnabled != current.SiteDetailEnabled
 	requiresCoreApply := outboundChanged || blockedDomainsChanged || blockBitTorrentChanged || relayChanged || ipv6Changed
 	if !requiresCoreApply {
-		if !candidatesChanged && !dashboardChanged && !siteDetailChanged {
+		if !candidatesChanged && !siteDetailChanged {
 			writeJSON(w, http.StatusOK, map[string]any{"settings": toPublicSettings(current), "applied": true, "message": "设置没有变化，当前配置已生效。"})
 			return
 		}
@@ -95,7 +94,6 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 			if incoming.SiteDetailEnabled != nil {
 				s.Settings.SiteDetailEnabled = *incoming.SiteDetailEnabled
 			}
-			applyDashboardSettings(&s.Settings, incoming)
 			return nil
 		})
 		a.mutateMu.Unlock()
@@ -103,7 +101,7 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 			serverError(w, err)
 			return
 		}
-		message := "仪表盘设置已保存。"
+		message := "设置已保存。"
 		if candidatesChanged {
 			message = "设置已保存，不需要重启 sing-box 核心。"
 		}
@@ -139,7 +137,6 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		if incoming.SiteDetailEnabled != nil {
 			s.Settings.SiteDetailEnabled = *incoming.SiteDetailEnabled
 		}
-		applyDashboardSettings(&s.Settings, incoming)
 		return nil
 	})
 	if err != nil {
@@ -166,63 +163,12 @@ type settingsUpdateRequest struct {
 	BlockedDomains    []string                  `json:"blockedDomains"`
 	BlockBitTorrent   *bool                     `json:"blockBitTorrent"`
 	SiteDetailEnabled *bool                     `json:"siteDetailEnabled"`
-	MonthlyQuotaGB    *int                      `json:"monthlyQuotaGB"`
-	BandwidthMbps     *int                      `json:"bandwidthMbps"`
-	TrafficDirection  *string                   `json:"trafficDirection"`
-	Relay             *config.RelaySettings     `json:"relay"`
-	IPv6              *config.IPv6Settings      `json:"ipv6"`
-}
-
-func dashboardQuota(v int) int {
-	if v < 1 {
-		return 1000
-	}
-	if v > 1000000 {
-		return 1000000
-	}
-	return v
-}
-
-func dashboardBandwidth(v int) int {
-	if v < 1 {
-		return 500
-	}
-	if v > 100000 {
-		return 100000
-	}
-	return v
-}
-
-func dashboardDirection(v string) string {
-	if strings.TrimSpace(v) == "down" {
-		return "down"
-	}
-	return "both"
-}
-
-func applyDashboardSettings(s *config.Settings, incoming settingsUpdateRequest) {
-	if incoming.MonthlyQuotaGB != nil {
-		s.MonthlyQuotaGB = dashboardQuota(*incoming.MonthlyQuotaGB)
-	}
-	if incoming.BandwidthMbps != nil {
-		s.BandwidthMbps = dashboardBandwidth(*incoming.BandwidthMbps)
-	}
-	if incoming.TrafficDirection != nil {
-		s.TrafficDirection = dashboardDirection(*incoming.TrafficDirection)
-	}
-}
-
-func dashboardSettingsChanged(current config.Settings, incoming settingsUpdateRequest) bool {
-	if incoming.MonthlyQuotaGB != nil && dashboardQuota(*incoming.MonthlyQuotaGB) != dashboardQuota(current.MonthlyQuotaGB) {
-		return true
-	}
-	if incoming.BandwidthMbps != nil && dashboardBandwidth(*incoming.BandwidthMbps) != dashboardBandwidth(current.BandwidthMbps) {
-		return true
-	}
-	if incoming.TrafficDirection != nil && dashboardDirection(*incoming.TrafficDirection) != dashboardDirection(current.TrafficDirection) {
-		return true
-	}
-	return false
+	// 旧版仪表盘设置字段：仅接受并忽略，兼容未刷新的旧页面。
+	MonthlyQuotaGB   *int                  `json:"monthlyQuotaGB"`
+	BandwidthMbps    *int                  `json:"bandwidthMbps"`
+	TrafficDirection *string               `json:"trafficDirection"`
+	Relay            *config.RelaySettings `json:"relay"`
+	IPv6             *config.IPv6Settings  `json:"ipv6"`
 }
 
 func normalizeBlockedDomains(values []string) ([]string, error) {
