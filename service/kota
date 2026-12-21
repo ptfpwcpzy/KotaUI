@@ -343,6 +343,21 @@ ensure_flock(){
   return 1
 }
 
+# 成品安装不装 git（判版走 API）；回落源码更新时才补装。
+ensure_git(){
+  command -v git >/dev/null 2>&1 && return 0
+  printf '%s\n' '未找到 git，正在尝试补装（源码更新需要）…'
+  _eg_id=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d '"')
+  case "$_eg_id" in
+    alpine) run_timeout 300 apk add --no-cache git >/dev/null 2>&1 || true;;
+    debian|ubuntu)
+      run_timeout 300 apt-get update -qq >/dev/null 2>&1 || true
+      run_timeout 300 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git >/dev/null 2>&1 || true
+      ;;
+  esac
+  command -v git >/dev/null 2>&1
+}
+
 # 带超时的命令执行：有 timeout 命令就用它；没有（部分 BusyBox 构建）
 # 用后台看门狗兜底，避免 git 等命令网络挂死时无限等下去。
 run_timeout(){
@@ -1045,8 +1060,8 @@ do_update(){
     remove_source_dir
     source=$(mktemp -d /var/tmp/kotaui-build/src.XXXXXX)
     update_status running '正在下载最新项目源码…'
-    if ! command -v git >/dev/null 2>&1; then
-      fail_update '未找到 git，无法回落源码更新，请先安装 git。' '未找到 git，无法回落源码更新，请先安装 git 后重试。'
+    if ! ensure_git; then
+      fail_update '未找到 git 且补装失败，无法回落源码更新，请先安装 git。' '未找到 git，无法回落源码更新，请先安装 git 后重试。'
       return 1
     fi
     prepare_go_cache

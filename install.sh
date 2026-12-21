@@ -383,7 +383,7 @@ rollback_install(){
 install_exit_trap(){
   trap_rc=$?
   trap - EXIT INT TERM HUP
-  for bg_pid in ${PREBUILT_BG_PID:-} ${VENV_BG_PID:-}; do
+  for bg_pid in ${PREBUILT_BG_PID:-} ${CERT_BG_PID:-}; do
     kill "$bg_pid" 2>/dev/null || true
   done
   if [ -n "$SOURCE_TMP_DIR" ]; then
@@ -770,16 +770,25 @@ check_update_files(){
 download_prebuilt(){
   dl_url=$1; dl_dest=$2; dl_expect=${3:-}
   dl_arch=$(prebuilt_arch) || return 1
-  command -v curl >/dev/null 2>&1 || return 1
+  # 全新 Alpine 可能还没装 curl：先用 BusyBox wget 后台下载，
+  # 与装依赖并行；wget 失败后装完依赖还会用 curl 重试一次。
+  command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || return 1
   command -v sha256sum >/dev/null 2>&1 || return 1
   command -v tar >/dev/null 2>&1 || return 1
   dl_pkg="kotaui-linux-${dl_arch}.tar.gz"
   dl_tmp=$(mktemp -d) || return 1
   # 包和校验文件并行下载，校验逻辑不变。
-  curl -fsSL --retry 2 --connect-timeout 10 --max-time 600 --max-filesize 536870912 "$dl_url/$dl_pkg" -o "$dl_tmp/pkg.tar.gz" 2>/dev/null &
-  dl_pkg_pid=$!
-  curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 "$dl_url/$dl_pkg.sha256" -o "$dl_tmp/pkg.sha256" 2>/dev/null &
-  dl_sha_pid=$!
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 2 --connect-timeout 10 --max-time 600 --max-filesize 536870912 "$dl_url/$dl_pkg" -o "$dl_tmp/pkg.tar.gz" 2>/dev/null &
+    dl_pkg_pid=$!
+    curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 "$dl_url/$dl_pkg.sha256" -o "$dl_tmp/pkg.sha256" 2>/dev/null &
+    dl_sha_pid=$!
+  else
+    wget -q -T 30 -t 3 -O "$dl_tmp/pkg.tar.gz" "$dl_url/$dl_pkg" 2>/dev/null &
+    dl_pkg_pid=$!
+    wget -q -T 30 -t 3 -O "$dl_tmp/pkg.sha256" "$dl_url/$dl_pkg.sha256" 2>/dev/null &
+    dl_sha_pid=$!
+  fi
   dl_ok=1
   wait "$dl_pkg_pid" || dl_ok=0
   wait "$dl_sha_pid" || dl_ok=0
@@ -842,7 +851,8 @@ prebuilt_allowed(){
 PREBUILT_BG_PID=''; PREBUILT_BG_FAILED=0
 start_prebuilt_bg(){
   [ -z "$SOURCE_DIR" ] && prebuilt_allowed || return 0
-  command -v curl >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1 \
+  { command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1; } \
+    && command -v sha256sum >/dev/null 2>&1 \
     && command -v tar >/dev/null 2>&1 && prebuilt_arch >/dev/null || return 0
   SOURCE_DIR=$(mktemp -d) || { SOURCE_DIR=''; return 0; }
   SOURCE_TMP_DIR=$SOURCE_DIR
@@ -856,20 +866,7 @@ start_prebuilt_bg(){
   sub_note "预编译成品正在后台下载，与安装运行环境并行…"
 }
 
-# IP 证书专用 Certbot venv 与装面板并行：依赖装完就后台建，
-# 申请证书时等它。系统 certbot 已支持 IP 或 venv 已可用则不建。
-VENV_BG_PID=''; VENV_CREATED_PREFIX=0
-start_venv_bg(){
-  [ "$CERT_TYPE" = ip ] || return 0
-  certbot_supports_ip "$PREFIX/certbot-venv/bin/certbot" && return 0
-  [ -e "$DATA_DIR/certbot-venv" ] && return 0
-  certbot_supports_ip "$CERTBOT_BIN" && return 0
-  command -v python3 >/dev/null 2>&1 || return 0
-  [ -e "$PREFIX" ] || VENV_CREATED_PREFIX=1
-  ( TASK_QUIET=1; export TASK_QUIET; build_ip_certbot_venv ) >/dev/null 2>&1 &
-  VENV_BG_PID=$!
-  sub_note "专用 Certbot 正在后台准备，与安装面板并行…"
-}
+VENV_CREATED_PREFIX=0
 
 choose_certificate(){
   istep "1/6" "选择证书类型"
@@ -970,8 +967,8 @@ choose_admin(){
   idone "3/6" "设置管理员账号和密码" "$ADMIN_USER"
 }
 
-# 运行依赖：成品路径下不需要 Go，但 git 必须装——自动更新靠
-# git ls-remote 判版，成品拿不到时回落源码靠 git clone。
+# 运行依赖：成品路径下不需要 Go 和 git——自动更新靠 GitHub API
+# 判版（git 只作可选兜底），成品拿不到回落源码时才补装 git。
 # flock 是更新/续签互斥锁的依赖：Alpine 包名就叫 flock，
 # Debian/Ubuntu 在 util-linux 里。没它更新/续签会拒绝无锁运行，必须装上。
 # 只装缺的包：已装的跳过，全齐时连包索引都不拉（apk --no-cache
@@ -980,7 +977,7 @@ choose_admin(){
 _install_deps(){
   case "$(os_id)" in
     alpine)
-      id_pkgs='ca-certificates curl certbot openssl iputils git flock'
+      id_pkgs='ca-certificates curl certbot openssl iputils flock'
       [ "$CERT_TYPE" = ip ] && id_pkgs="$id_pkgs python3 py3-pip py3-virtualenv"
       id_missing=''
       for id_p in $id_pkgs; do
@@ -991,7 +988,7 @@ _install_deps(){
       apk add --no-cache $id_missing
       ;;
     debian|ubuntu)
-      id_pkgs='ca-certificates curl certbot openssl iputils-ping git util-linux'
+      id_pkgs='ca-certificates curl certbot openssl iputils-ping util-linux'
       [ "$CERT_TYPE" = ip ] && id_pkgs="$id_pkgs python3 python3-venv python3-pip"
       id_missing=''
       for id_p in $id_pkgs; do
@@ -1053,9 +1050,15 @@ build_ip_certbot_venv(){
   if [ -e "$venv" ] || [ -L "$venv" ]; then
     mv "$venv" "$venv_old" || return 1
   fi
-  if task "创建 Certbot 运行环境" python3 -m venv "$venv" \
-    && task "安装新版 Certbot" "$venv/bin/pip" install --quiet --disable-pip-version-check --no-input --upgrade 'certbot>=5.4,<6' \
-    && certbot_supports_ip "$venv/bin/certbot"; then
+  # 先试不带 pip 的 venv（ensurepip 在 1 核机器上约 8 秒）：
+  # 用系统 pip --python 把 certbot 装进 venv，体积也小一截。
+  # 失败再回落带 pip 的旧建法，结果不变。
+  if { task "创建 Certbot 运行环境" python3 -m venv --without-pip "$venv" \
+      && task "安装新版 Certbot" python3 -m pip --python "$venv/bin/python" install --quiet --disable-pip-version-check --no-input --no-compile --upgrade 'certbot>=5.4,<6' \
+      && certbot_supports_ip "$venv/bin/certbot"; } \
+    || { task "创建 Certbot 运行环境" python3 -m venv "$venv" \
+      && task "安装新版 Certbot" "$venv/bin/pip" install --quiet --disable-pip-version-check --no-input --no-compile --upgrade 'certbot>=5.4,<6' \
+      && certbot_supports_ip "$venv/bin/certbot"; }; then
     case "$venv_old" in "$PREFIX"/.certbot-venv.old.*) rm -rf "$venv_old";; esac
     return 0
   fi
@@ -1076,10 +1079,6 @@ cleanup_old_certbot_venv(){
 
 prepare_ip_certbot(){
   [ "$CERT_TYPE" = ip ] || return 0
-  if [ -n "$VENV_BG_PID" ]; then
-    wait "$VENV_BG_PID" 2>/dev/null || true
-    VENV_BG_PID=''
-  fi
   venv="$PREFIX/certbot-venv"
   old_venv="$DATA_DIR/certbot-venv"
   # 程序目录 venv 已可用：直接用，并清掉旧数据目录 venv。
@@ -1108,7 +1107,7 @@ prepare_ip_certbot(){
   fi
   # runtime.env 在申请证书之前就写好了，里面记的还是系统 certbot；
   # 不回写这一行，续签就会用旧 certbot 报不认 --ip-address。
-  if [ -f "$DATA_DIR/runtime.env" ]; then
+  if [ "${CERT_BG:-0}" != 1 ] && [ -f "$DATA_DIR/runtime.env" ]; then
     rewrite_runtime_var "$DATA_DIR/runtime.env" KOTAUI_CERTBOT_BIN "$CERTBOT_BIN" \
       || fail '回写 runtime.env 的 Certbot 路径失败。'
   fi
@@ -1170,12 +1169,58 @@ acquire_certificate(){
   if [ "$cert_existed_before" = 0 ] || [ "$CERT_OWNED_PRESERVE" = 1 ]; then
     cert_owned=1
   fi
-  rewrite_runtime_var "$DATA_DIR/runtime.env" KOTAUI_CERT_OWNED "$cert_owned" \
+  if [ "${CERT_BG:-0}" = 1 ]; then
+    # 后台模式只签发验证，结果写文件；链接与 runtime.env 回写由
+    # 主流程在 install_program 写完配置后做，避免并发改同一文件。
+    printf '%s\n' "$cert_owned" > "$CERT_BG_DIR/owned"
+    printf '%s\n' "$CERTBOT_BIN" > "$CERT_BG_DIR/certbot_bin"
+    return 0
+  fi
+  finish_certificate_link "$cert_owned"
+}
+
+finish_certificate_link(){
+  rewrite_runtime_var "$DATA_DIR/runtime.env" KOTAUI_CERT_OWNED "$1" \
     || fail '记录证书归属失败。'
+  rewrite_runtime_var "$DATA_DIR/runtime.env" KOTAUI_CERTBOT_BIN "$CERTBOT_BIN" \
+    || fail '回写 runtime.env 的 Certbot 路径失败。'
   install -d -m 700 "$DATA_DIR/certs" "$DATA_DIR/sing-box"
   install -d -m 755 "$PREFIX/bin"
-  ln -sfn "$cert_dir/fullchain.pem" "$DATA_DIR/certs/fullchain.pem"; ln -sfn "$cert_dir/privkey.pem" "$DATA_DIR/certs/privkey.pem"
+  ln -sfn "/etc/letsencrypt/live/$CERT_SUBJECT/fullchain.pem" "$DATA_DIR/certs/fullchain.pem"
+  ln -sfn "/etc/letsencrypt/live/$CERT_SUBJECT/privkey.pem" "$DATA_DIR/certs/privkey.pem"
   sub_ok "证书已就绪并已链接到 KotaUI。"
+}
+
+# 证书申请与安装面板并行：依赖装完就后台签发（venv 准备也在
+# 后台链里），install_program 下载/替换文件的同时证书在签，
+# 不再串行等 Let's Encrypt。签发失败照旧在启动服务前报错回滚。
+CERT_BG_PID=''; CERT_BG_DIR=''
+start_certificate_bg(){
+  # 证书后台链可能先建 PREFIX（venv），备份回滚要知道它不是旧安装。
+  [ -e "$PREFIX" ] || VENV_CREATED_PREFIX=1
+  CERT_BG_DIR=$(mktemp -d) || { CERT_BG_DIR=''; return 0; }
+  ( CERT_BG=1; TASK_QUIET=1; export CERT_BG TASK_QUIET
+    if acquire_certificate; then printf '0\n' > "$CERT_BG_DIR/rc";
+    else printf '1\n' > "$CERT_BG_DIR/rc"; fi ) > "$CERT_BG_DIR/log" 2>&1 &
+  CERT_BG_PID=$!
+  sub_note "证书正在后台申请，与安装面板并行…"
+}
+
+finish_certificate(){
+  if [ -z "$CERT_BG_PID" ]; then acquire_certificate; return; fi
+  wait "$CERT_BG_PID" 2>/dev/null || true
+  CERT_BG_PID=''
+  if [ "$(cat "$CERT_BG_DIR/rc" 2>/dev/null)" != 0 ]; then
+    cat "$CERT_BG_DIR/log" >&2
+    rm -rf "$CERT_BG_DIR"; CERT_BG_DIR=''
+    fail '证书申请失败，安装已取消。'
+  fi
+  CERTBOT_BIN=$(cat "$CERT_BG_DIR/certbot_bin" 2>/dev/null)
+  cert_owned=$(cat "$CERT_BG_DIR/owned" 2>/dev/null)
+  rm -rf "$CERT_BG_DIR"; CERT_BG_DIR=''
+  case "$cert_owned" in 0|1) ;; *) cert_owned=0;; esac
+  [ -n "$CERTBOT_BIN" ] || CERTBOT_BIN=certbot
+  finish_certificate_link "$cert_owned"
 }
 
 # 编译到临时文件再 mv：重装时旧面板可能还在运行，直接 -o 覆盖
@@ -1201,11 +1246,11 @@ install_program(){
       sub_ok "预编译成品下载完成。"
     else
       PREBUILT_BG_FAILED=1
-      sub_note "成品下载失败，改走源码编译…"
+      sub_note "成品后台下载失败，装完依赖后重试一次…"
       rm -rf "$SOURCE_DIR"; SOURCE_DIR=''; SOURCE_TMP_DIR=''
     fi
   fi
-  if [ "$PREBUILT" = 0 ] && [ "$PREBUILT_BG_FAILED" = 0 ] && [ -z "$SOURCE_DIR" ] && prebuilt_allowed; then
+  if [ "$PREBUILT" = 0 ] && [ -z "$SOURCE_DIR" ] && prebuilt_allowed; then
     SOURCE_DIR=$(mktemp -d); SOURCE_TMP_DIR=$SOURCE_DIR
     sub_note "正在下载预编译成品…"
     if download_prebuilt "$PREBUILT_BASE/latest/download" "$SOURCE_DIR"; then
@@ -1326,8 +1371,13 @@ _install_services(){
     # 时两个脚本永远不会执行（IP 证书 6 天就过期），必须一并启用。
     rc-update add crond default >/dev/null 2>&1 || [ -e /etc/runlevels/default/crond ] || return 1
     rc-service crond start >/dev/null 2>&1 || rc-service crond status >/dev/null 2>&1 || return 1
-    rc-service kotaui restart || return 1
-    rc-service kotaui-singbox restart || return 1
+    # 面板与核心并行重启，健康检查统一等就绪。
+    rc-service kotaui restart & svc_pid1=$!
+    rc-service kotaui-singbox restart & svc_pid2=$!
+    svc_rc=0
+    wait "$svc_pid1" || svc_rc=1
+    wait "$svc_pid2" || svc_rc=1
+    [ "$svc_rc" = 0 ] || return 1
   else
     install_file 644 "$SOURCE_DIR/service/kotaui.service" /etc/systemd/system/kotaui.service
     install_file 644 "$SOURCE_DIR/service/kotaui-singbox.service" /etc/systemd/system/kotaui-singbox.service
@@ -1336,8 +1386,7 @@ _install_services(){
 	install_file 644 "$SOURCE_DIR/service/kota-cert-renew.timer" /etc/systemd/system/kota-cert-renew.timer
     systemctl daemon-reload || return 1
     systemctl reset-failed kotaui-singbox >/dev/null 2>&1 || true
-    systemctl enable --now kotaui || return 1
-    systemctl enable --now kotaui-singbox kota-cert-renew.timer || return 1
+    systemctl enable --now kotaui kotaui-singbox kota-cert-renew.timer || return 1
   fi
 }
 
@@ -1387,9 +1436,10 @@ choose_panel
 choose_admin
 start_prebuilt_bg
 progress "4/6"; step_begin "4/6" "安装运行环境"; install_packages; step_end
-start_venv_bg
+# venv 准备在证书后台链里一并做，不再单独起后台任务。
+start_certificate_bg
 progress "5/6"; step_begin "5/6" "安装面板与核心"; install_program; step_end
-progress "6/6"; step_begin "6/6" "申请证书、启动服务"; acquire_certificate
+progress "6/6"; step_begin "6/6" "申请证书、启动服务"; finish_certificate
 task "注册系统服务" _install_services || fail '系统服务注册失败。'
 step_end
 health_check

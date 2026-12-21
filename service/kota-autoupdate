@@ -299,17 +299,24 @@ need_update=0
 check_failed=0
 remote=''
 installed=''
-if ! command -v git >/dev/null 2>&1; then
-  log '未找到 git，无法检查更新（成品安装也需要 git 判版），本次检查失败。'
-  check_failed=1
-else
+# 判版先走 GitHub API（不用 git，安装时因此不用装 git），
+# API 不通且本机有 git 时再 git ls-remote 兜底。
+if [ "$REPO_URL" = 'https://github.com/ptfpwcpzy/KotaUI.git' ] && command -v curl >/dev/null 2>&1; then
+  remote=$(curl -fsSL --connect-timeout 10 --max-time 30 --max-filesize 4096 -H 'Accept: application/vnd.github.sha' \
+    https://api.github.com/repos/ptfpwcpzy/KotaUI/commits/main 2>/dev/null | tr -d '[:space:]')
+  case "$remote" in *[!0-9a-f]*|'') remote='';; esac
+  if [ "${#remote}" -ne 40 ]; then remote=''; fi
+fi
+if [ -z "$remote" ] && command -v git >/dev/null 2>&1; then
   remote=$(run_timeout 60 git ls-remote "$REPO_URL" HEAD 2>/dev/null | awk 'NR==1{print $1}')
   case "$remote" in *[!0-9a-f]*|'') remote='';; esac
   if [ "${#remote}" -ne 40 ]; then remote=''; fi
-  if [ -z "$remote" ]; then
-    log '无法获取仓库最新提交（网络或仓库不可达），本次检查失败，下次重试。'
-    check_failed=1
-  else
+fi
+if [ -z "$remote" ]; then
+  log '无法获取仓库最新提交（网络或仓库不可达），本次检查失败，下次重试。'
+  check_failed=1
+else
+  if true; then
     [ -r "$COMMIT_FILE" ] && installed=$(tr -d '[:space:]' < "$COMMIT_FILE")
     case "$installed" in *[!0-9a-f]*) installed='';; esac
     if [ "${#installed}" -ne 40 ]; then installed=''; fi
