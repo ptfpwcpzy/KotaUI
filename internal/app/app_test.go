@@ -285,7 +285,7 @@ func TestCertificateStatusShowsExpiry(t *testing.T) {
 	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	status := certificateStatus(path)
+	status := certificateStatusForHost(path, "")
 	if !status.Valid || status.ExpiresAt != expiresAt.In(config.PanelLocation).Format("2006-01-02") || status.Days < 8 {
 		t.Fatalf("unexpected certificate status: %#v", status)
 	}
@@ -303,16 +303,9 @@ func TestRecentOnlineUsers(t *testing.T) {
 	if len(users) != 2 || users[0]["username"] != "fresh" || users[1]["username"] != "older" {
 		t.Fatalf("unexpected recent users: %#v", users)
 	}
-	stamp := filepath.Join(t.TempDir(), "core.started")
-	if err := os.WriteFile(stamp, []byte(strconv.FormatInt(now.Add(-90*time.Second).Unix(), 10)), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if got := recordedUptime(stamp, now); got < 89 || got > 91 {
-		t.Fatalf("uptime = %d", got)
-	}
 }
 
-func TestProcessUptimeUsesOnlyManagedPID(t *testing.T) {
+func TestProcessUptimeFromProc(t *testing.T) {
 	procRoot := t.TempDir()
 	writeProcess := func(pid int, command string, startTicks int64) {
 		t.Helper()
@@ -339,40 +332,8 @@ func TestProcessUptimeUsesOnlyManagedPID(t *testing.T) {
 	writeProcess(303, "/usr/bin/other-service\x00run\x00/config.json", 1000)
 	writeProcess(404, "/opt/kotaui/kotaui\x00", 259000)
 
-	coreUptime := singBoxProcessUptimeFromProc(procRoot, 101, 3600)
-	panelUptime := processUptimeFromProc(procRoot, 404, 3600)
-	if coreUptime != 1010 || panelUptime != coreUptime {
-		t.Fatalf("same-start uptimes differ: core=%d panel=%d, want both 1010", coreUptime, panelUptime)
-	}
-	if got := singBoxProcessUptimeFromProc(procRoot, 303, 3600); got != 0 {
-		t.Fatalf("unrelated process uptime = %d, want 0", got)
-	}
-}
-
-func TestParseProcessID(t *testing.T) {
-	for _, test := range []struct {
-		input string
-		want  int
-	}{{"1234\n", 1234}, {"0", 0}, {"not-a-pid", 0}} {
-		if got := parseProcessID([]byte(test.input)); got != test.want {
-			t.Fatalf("parseProcessID(%q) = %d, want %d", test.input, got, test.want)
-		}
-	}
-}
-
-func TestSingBoxServicePIDUsesSystemdMainPID(t *testing.T) {
-	binDir := t.TempDir()
-	systemctl := filepath.Join(binDir, "systemctl")
-	if err := os.WriteFile(systemctl, []byte("#!/bin/sh\nprintf '4321\\n'\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	previous := systemdAvailable
-	systemdAvailable = func() bool { return true }
-	t.Cleanup(func() { systemdAvailable = previous })
-	t.Setenv("PATH", binDir)
-
-	if got := singBoxServicePID(); got != 4321 {
-		t.Fatalf("sing-box service PID = %d, want 4321", got)
+	if got := processUptimeFromProc(procRoot, 404, 3600); got != 1010 {
+		t.Fatalf("panel uptime = %d, want 1010", got)
 	}
 }
 
@@ -967,6 +928,13 @@ func TestDeleteInboundDetachesClients(t *testing.T) {
 	}
 }
 
+func loginBlockedForTest(a *App, r *http.Request) bool {
+	a.loginMu.Lock()
+	defer a.loginMu.Unlock()
+	attempt, exists := a.loginFails[loginClientKey(r)]
+	return exists && time.Now().Before(attempt.blockedUntil)
+}
+
 func loginTestRequest(ip string) *http.Request {
 	req := httptest.NewRequest(http.MethodPost, "/api/login", nil)
 	req.RemoteAddr = ip + ":43120"
@@ -977,12 +945,12 @@ func TestLoginBanEscalates(t *testing.T) {
 	a := testApp(t)
 	req := loginTestRequest("198.51.100.7")
 	for i := 0; i < loginMaxAttempts; i++ {
-		if a.loginBlocked(req) {
+		if loginBlockedForTest(a, req) {
 			t.Fatalf("blocked before reaching %d failures (i=%d)", loginMaxAttempts, i)
 		}
 		a.noteLoginFailure(req)
 	}
-	if !a.loginBlocked(req) {
+	if !loginBlockedForTest(a, req) {
 		t.Fatalf("expected ban after %d failures", loginMaxAttempts)
 	}
 	a.loginMu.Lock()
@@ -999,7 +967,7 @@ func TestLoginBanEscalates(t *testing.T) {
 	first.blockedUntil = time.Now().Add(-time.Second)
 	a.loginFails["198.51.100.7"] = first
 	a.loginMu.Unlock()
-	if a.loginBlocked(req) {
+	if loginBlockedForTest(a, req) {
 		t.Fatal("ban should have expired")
 	}
 	for i := 0; i < loginMaxAttempts; i++ {
@@ -1014,7 +982,7 @@ func TestLoginBanEscalates(t *testing.T) {
 	if d := time.Until(second.blockedUntil); d <= time.Minute || d > 3*time.Minute {
 		t.Fatalf("expected escalated ~2m ban, got %v", d)
 	}
-	if !a.loginBlocked(req) {
+	if !loginBlockedForTest(a, req) {
 		t.Fatal("expected ban after second round of failures")
 	}
 }
@@ -1025,7 +993,7 @@ func TestLoginFailureWindowResets(t *testing.T) {
 	for i := 0; i < loginMaxAttempts-1; i++ {
 		a.noteLoginFailure(req)
 	}
-	if a.loginBlocked(req) {
+	if loginBlockedForTest(a, req) {
 		t.Fatal("should not be blocked below the threshold")
 	}
 	// Age the window out: the next failure starts a fresh count.
@@ -1035,7 +1003,7 @@ func TestLoginFailureWindowResets(t *testing.T) {
 	a.loginFails["198.51.100.8"] = attempt
 	a.loginMu.Unlock()
 	a.noteLoginFailure(req)
-	if a.loginBlocked(req) {
+	if loginBlockedForTest(a, req) {
 		t.Fatal("stale failures must not accumulate into a ban")
 	}
 }
@@ -1060,40 +1028,5 @@ func TestLoginBanDurationCaps(t *testing.T) {
 	}
 	if got := loginBanDuration(100); got != loginMaxBan {
 		t.Fatalf("ban 100 = %v, want cap %v", got, loginMaxBan)
-	}
-}
-
-func TestRecordDailyUsageRollsOverWithoutCoreConfigChange(t *testing.T) {
-	a := testApp(t)
-	yesterday := time.Now().AddDate(0, 0, -1).In(config.PanelLocation).Format("2006-01-02")
-	if err := a.store.Update(func(s *config.State) error {
-		s.DailyDate = yesterday
-		s.DailyAnchor = 100
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(a.runtime.SingBoxConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.recordDailyUsage(250, time.Now())
-	snap := a.store.Snapshot()
-	today := time.Now().In(config.PanelLocation).Format("2006-01-02")
-	if snap.DailyDate != today {
-		t.Fatalf("DailyDate = %q, want %q", snap.DailyDate, today)
-	}
-	if snap.DailyAnchor != 250 {
-		t.Fatalf("DailyAnchor = %d, want 250", snap.DailyAnchor)
-	}
-	if len(snap.DailyUsage) != 1 || snap.DailyUsage[0].Date != yesterday || snap.DailyUsage[0].Bytes != 150 {
-		t.Fatalf("unexpected daily usage rows: %+v", snap.DailyUsage)
-	}
-	after, err := os.ReadFile(a.runtime.SingBoxConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(before, after) {
-		t.Fatal("daily rollover must not change the generated sing-box config")
 	}
 }

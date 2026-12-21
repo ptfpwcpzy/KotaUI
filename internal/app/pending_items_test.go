@@ -87,7 +87,7 @@ func TestPublicStateHidesSecretsAndSubscriptionUnchanged(t *testing.T) {
 		base64.StdEncoding.EncodeToString(make([]byte, 32)),
 		`"privateKey"`, `"obfsPassword"`, `"serverPassword"`, `"credentials"`, `"tuicPasswords"`,
 	}
-	for _, path := range []string{"/api/state", "/api/settings", "/api/inbounds", "/api/clients"} {
+	for _, path := range []string{"/api/state"} {
 		w := request(t, h, http.MethodGet, path, nil, cookie)
 		if w.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())

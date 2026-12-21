@@ -2,6 +2,8 @@ package app
 
 import (
 	"bytes"
+	"compress/gzip"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -155,269 +157,308 @@ type siteService struct {
 }
 
 // siteServiceTable 每行一个服务：id|名称|代表域名|图标|后缀,后缀…
-// 代表域名为空取第一个后缀，图标为空取 id。紧凑存法省去逐条的 Go 字面量开销，信息不变。
-const siteServiceTable = `youtube|YouTube|||youtube.com,youtu.be,googlevideo.com,ytimg.com,youtube-nocookie.com,ggpht.cn,withyoutube.com,youtube.ae,youtube.al,youtube.am,youtube.at,youtube.az,youtube.ba,youtube.be,youtube.bg,youtube.bh,youtube.bo,youtube.by,youtube.ca,youtube.cat,youtube.ch,youtube.cl,youtube.co,youtube.co.ae,youtube.co.at,youtube.co.cr,youtube.co.hu,youtube.co.id,youtube.co.il,youtube.co.in,youtube.co.jp,youtube.co.ke,youtube.co.kr,youtube.co.ma,youtube.co.nz,youtube.co.th,youtube.co.tz,youtube.co.ug,youtube.co.uk,youtube.co.ve,youtube.co.za,youtube.co.zw,youtube.com.ar,youtube.com.au,youtube.com.az,youtube.com.bd,youtube.com.bh,youtube.com.bo,youtube.com.br,youtube.com.by,youtube.com.co,youtube.com.do,youtube.com.ec,youtube.com.ee,youtube.com.eg,youtube.com.es,youtube.com.gh,youtube.com.gr,youtube.com.gt,youtube.com.hk,youtube.com.hn,youtube.com.hr,youtube.com.jm,youtube.com.jo,youtube.com.kw,youtube.com.lb,youtube.com.lv,youtube.com.ly,youtube.com.mk,youtube.com.mt,youtube.com.mx,youtube.com.my,youtube.com.ng,youtube.com.ni,youtube.com.om,youtube.com.pa,youtube.com.pe,youtube.com.ph,youtube.com.pk,youtube.com.pt,youtube.com.py,youtube.com.qa,youtube.com.ro,youtube.com.sa,youtube.com.sg,youtube.com.sv,youtube.com.tn,youtube.com.tr,youtube.com.tw,youtube.com.ua,youtube.com.uy,youtube.com.ve,youtube.cr,youtube.cz,youtube.de,youtube.dk,youtube.ee,youtube.es,youtube.fi,youtube.fr,youtube.ge,youtube.gr,youtube.gt,youtube.hk,youtube.hr,youtube.hu,youtube.ie,youtube.in,youtube.iq,youtube.is,youtube.it,youtube.jo,youtube.jp,youtube.kr,youtube.kz,youtube.la,youtube.lk,youtube.lt,youtube.lu,youtube.lv,youtube.ly,youtube.ma,youtube.md,youtube.me,youtube.mk,youtube.mn,youtube.mx,youtube.my,youtube.ng,youtube.ni,youtube.nl,youtube.no,youtube.pa,youtube.pe,youtube.ph,youtube.pk,youtube.pl,youtube.pr,youtube.pt,youtube.qa,youtube.ro,youtube.rs,youtube.ru,youtube.sa,youtube.se,youtube.sg,youtube.si,youtube.sk,youtube.sn,youtube.soy,youtube.sv,youtube.tn,youtube.tv,youtube.ua,youtube.ug,youtube.uy,youtube.vn,youtubeeducation.com,youtubefanfest.com,youtubegaming.com,youtubego.co.id,youtubego.co.in,youtubego.com,youtubego.com.br,youtubego.id,youtubego.in,youtubekids.com,youtubemobilesupport.com,yt.be
-netflix|Netflix|||netflix.com,nflxext.com,nflximg.net,nflxvideo.net,nflxso.net,netflix.net,fast.com,netflix.ca,netflixdnstest0.com,netflixdnstest1.com,netflixdnstest10.com,netflixdnstest2.com,netflixdnstest3.com,netflixdnstest4.com,netflixdnstest5.com,netflixdnstest6.com,netflixdnstest7.com,netflixdnstest8.com,netflixdnstest9.com,netflixinvestor.com,netflixtechblog.com,nflximg.com,nflxsearch.net
-twitch|Twitch|||twitch.tv,twitchcdn.net,jtvnw.net,ttvnw.net,twitch.com,ext-twitch.tv,live-video.net,twitchcon.com,twitchsvc.net
-tiktok|TikTok|||tiktok.com,tiktokcdn.com,tiktokv.com,ibyteimg.com,byteoversea.com,byteoversea.net,ibytedtos.com,muscdn.com,musical.ly,tiktokcdn-in.com,tiktokshop.com,bytedapm.com,roovza-launches.appsflyersdk.com,roovza.inapps.appsflyersdk.com,roovza.launches.appsflyersdk.com,roovza.skadsdk.appsflyersdk.com,tik-tokapi.com,tiktok-minis.com,tiktok-row.net,tiktokcdn-eu.com,tiktokcdn-us.com,tiktokd.net,tiktokd.org,tiktokeu-cdn.com,tiktokglobalshopv.com,tiktokminis.us,tiktokrow-cdn.com,tiktokv.eu,tiktokv.us,tiktokw.eu,tiktokw.us,ttcdn-us.com,ttlivecdn.com,ttoverseaus.net,ttwstatic.com
-vimeo|Vimeo|||vimeo.com,vimeocdn.com,livestream.com,vhx.tv,vhxqa1.com,vhxqa2.com,vhxqa3.com,vhxqa4.com,vhxqa6.com,vimeo-staging.com,vimeo-staging2.com,vimeo.fr,vimeobusiness.com,vimeogoods.com,vimeoondemand.com,vimeostatus.com
-dailymotion|Dailymotion|||dailymotion.com,dmcdn.net,dm-event.net
-crunchyroll|Crunchyroll|||crunchyroll.com
-hbomax|HBO Max|||max.com,hbomax.com,hbo.com,beforeigners.com,brightline.tv,cinemax.com,discomax.com,elpionero.es,forthethrone.com,h264.io,hbo-europe.com,hbo.ba,hbo.bg,hbo.com.c.footprint.net,hbo.cz,hbo.eu,hbo.hr,hbo.hu,hbo.me,hbo.mk,hbo.pl,hbo.ro,hbo.rs,hbo.sk,hboaccess.com,hboarchives.com,hboasia.com,hboenterprises.com,hboespana.com,hbogo.co.th,hbogo.com,hbogo.cz,hbogo.eu,hbogo.hu,hbogo.sk,hbogoasia.com,hbogoasia.hk,hbogoasia.id,hbogoasia.my,hbogoasia.ph,hbogoasia.sg,hbogoasia.tw,hboinflight.com,hbolacontent.net,hbolaunchpad.com,hbomailman.com,hbomax-images.warnermediacdn.com,hbomax.eu,hbomaxcdn.com,hbomaxdash.s.llnwi.net,hbomediarelations.com,hbonordic.com,hbonordic.tv,hbonow.com,hboportugal.com,hboprod.com,hbospain.com,hbotvsales.com,homebox.com,homeboxoffice.com,maxgo.com,redbyhbo.com
-paramountplus|Paramount+|||paramountplus.com
-tubi|Tubi|||tubitv.com,tubi.io,tubi.tv,tubi.video
-plex|Plex|||plex.tv,plex.com,plex.services,plexapp.com
-kodi|Kodi|||kodi.tv,kodi.wiki
-viki|Viki|||viki.com
-rumble|Rumble|||rumble.com,rmbl.ws
-odysee|Odysee|||odysee.com
-kick|Kick|||kick.com
-vevo|Vevo|||vevo.com
-disney|Disney+|||disneyplus.com,disney-plus.net,disney.com,20thcenturystudios.com,20thcenturystudios.com.au,20thcenturystudios.com.br,20thcenturystudios.jp,abc-studios.com,abc.com,abcnews.com,adventuresbydisney.com,babble.com,babyzone.com,bamgrid.com,bamtech.net,beautyandthebeastmusical.co.uk,detpress.com,dilcdn.com,disney-asia.com,disney-discount.com,disney-portal.my.onetrust.com,disney-studio.com,disney-studio.net,disney.asia,disney.be,disney.bg,disney.ca,disney.ch,disney.co.il,disney.co.jp,disney.co.kr,disney.co.th,disney.co.uk,disney.co.za,disney.com.au,disney.com.br,disney.com.hk,disney.com.tw,disney.cz,disney.de,disney.dk,disney.es,disney.fi,disney.fr,disney.gr,disney.hu,disney.id,disney.in,disney.io,disney.it,disney.my,disney.my.sentry.io,disney.nl,disney.no,disney.ph,disney.pl,disney.pt,disney.ro,disney.ru,disney.se,disney.sg,disneyaccount.com,disneyadsales.com,disneyanimation.com,disneyarena.com,disneyaulani.com,disneybaby.com,disneycareers.com,disneychannelonstage.com,disneychannelroadtrip.com,disneycruisebrasil.com,disneyenconcert.com,disneyiejobs.com,disneyinflight.com,disneyinternational.com,disneyinternationalhd.com,disneyjunior.com,disneyjuniortreataday.com,disneylandparis.com,disneylatino.com,disneymagicmoments.co.il,disneymagicmoments.co.uk,disneymagicmoments.co.za,disneymagicmoments.de,disneymagicmoments.es,disneymagicmoments.fr,disneymagicmoments.gen.tr,disneymagicmoments.gr,disneymagicmoments.it,disneymagicmoments.pl,disneymagicmomentsme.com,disneyme.com,disneymeetingsandevents.com,disneymovieinsiders.com,disneymusicpromotion.com,disneynewseries.com,disneynow.com,disneypeoplesurveys.com,disneyplus.bn5x.net,disneyplus.com.ssl.sc.omtrdc.net,disneyprivacycenter.com,disneyredirects.com,disneysrivieraresort.com,disneystore.com,disneystreaming.com,disneysubscription.com,disneytermsofuse.com,disneytickets.co.uk,disneyturkiye.com.tr,disneytvajobs.com,disneyworld-go.com,dmed.technology,dssott.com,dtci.co,dtci.technology,edgedatg.com,espn.api.edge.bamgrid.com,espn.co.uk,espn.com,espn.hb.omtrdc.net,espn.net,espncdn.com,espndotcom.tt.omtrdc.net,espnqa.com,freeform.com,fxnetwork.com,fxnetworks.com,go-disneyworldgo.com,go.com,hongkongdisneyland.com,hotstar-cdn.net,hotstar-labs.com,hotstar.com,hotstarext.com,lucasfilm.com,marvel.com,marvel10thanniversary.com,marveldimensionofheroes.com,marvelparty.net,marvelpinball.com,marvelsdoubleagent.com,marvelspotlightplays.com,marvelsuperheroseptember.com,marvelsuperwar.com,mickey.tv,moviesanywhere.com,natgeomaps.com,nationalgeographic.com,nationalgeographicpartners.com,ngeo.com,nomadlandmovie.ch,pixar.com,playmation.com,searchlightpictures.com,shanghaidisneyresort.com,shopdisney.com,shops-disney.com,sorcerersarena.com,spaindisney.com,star-brasil.com,star-latam.com,star.api.edge.bamgrid.com,star.connections.edge.bamgrid.com,star.content.edge.bamgrid.com,star.playback.edge.bamgrid.com,starott.com,starplus.com,starwars.com,starwarsgalacticstarcruiser.com,starwarskids.com,streamingdisney.net,themarvelexperiencetour.com,thestationbymaker.com,thewaltdisneycompany.com,thisispolaris.com,tokyodisneyresort.jp,waltdisneystudios.com,watchdisneyfe.com,watchespn.com
-hulu|Hulu|||hulu.com,huluim.com,112263.com,callhulu.com,findyourlimits.com,freehulu.com,hooloo.tv,hoolu.com,hoolu.tv,hu1u.com,huloo.cc,huloo.tv,hulu.jp,hulu.playback.edge.bamgrid.com,hulu.tv,hulu.us,huluaction.com,huluad.com,huluapp.com,huluasks.com,hulucall.com,hulufree.com,hulugans.com,hulugermany.com,hulugo.com,huluinstantmessenger.com,huluitaly.com,hulunet.com,hulunetwork.com,huluplus.com,hulupremium.com,hulupurchase.com,huluqa.com,hulurussia.com,huluspain.com,hulusports.com,hulustream.com,huluteam.com,hulutv.com,huluusa.com,joinmaidez.com,mushymush.tv,myhulu.com,originalhulu.com,payhulu.com,registerhulu.com,thehulubraintrust.com,wwwhuluplus.com
-prime|Prime Video|primevideo.com||amazonprime.com,primevideo.com,amazonvideo.com,aiv-cdn.net,amazonprimevideo.cn,amazonprimevideo.com.cn,amazonprimevideos.com,amazonvideo.cc,prime-video.com,primevideo.cc,primevideo.info,primevideo.org,primevideo.tv,pv-cdn.net
-peacock|Peacock|||peacocktv.com
-plutotv|Pluto TV|||pluto.tv,plutotv.net
-pornhub|Pornhub|||pornhub.com,phncdn.com,phprcdn.com,pornhubpremium.com,porngub.com,pornhub-deutsch.net,pornhub.org,pornhubapparel.com,trafficjunky.com,trafficjunky.net
-xvideos|XVideos|||xvideos.com,xv-ru.com,xvideos-ar.com,xvideos-cdn.com,xvideos-india.com
-xnxx|XNXX|||xnxx.com,xnxx-cdn.com,xnxx.net,xnxx.tv,xnxx3.com
-redtube|RedTube|||redtube.com,livehdcams.com,rdtcdn.com,redtube.com.br,redtubepremium.com
-youporn|YouPorn|||youporn.com,extremetube.com,keezmovies.com,yopornshop.com,youporngay.com,youpornpremium.com,youpornru.com,ypncdn.com
-brazzers|Brazzers|||brazzers.com,brazzer.com,brazzers.xxx,brazzersnetwork.com,mofos.com
-onlyfans|OnlyFans|||onlyfans.com
-facebook|Facebook|||facebook.com,fbcdn.net,fb.com,fbsbx.com,facebook.net,fb.watch,fb.me,fb.gg,accountkit.com,atscaleconference.com,botorch.org,buck.build,buckbuild.com,componentkit.org,draftjs.org,f8.com,facebookappcenter.info,facebookappcenter.net,facebookappcenter.org,facebookconnect.com,facebookdevelopergarage.com,faciometrics.com,fasttext.cc,fbf8.com,fbinfer.com,fblitho.com,fbredex.com,fbrell.com,flow.dev,flow.org,flowtype.org,frescolib.org,hacklang.org,hhvm.com,makeitopen.com,mcrouter.net,mcrouter.org,messengerdevelopers.com,ogp.me,opengraphprotocol.com,opengraphprotocol.org,parse.com,pyrobot.org,react.com,reactjs.com,reactjs.org,recoiljs.org,rocksdb.com,rocksdb.net,rocksdb.org,yogalayout.com
-instagram|Instagram|||instagram.com,cdninstagram.com,instagr.am,achat-followers-instagram.com,acheter-followers-instagram.com,acheterdesfollowersinstagram.com,acheterfollowersinstagram.com,bookstagram.com,carstagram.com,chickstagram.com,ig.me,igcdn.com,igsonar.com,igtv.com,imstagram.com,imtagram.com,instaadder.com,instachecker.com,instafallow.com,instafollower.com,instagainer.com,instagda.com,instagify.com,instagmania.com,instagor.com,instagram-brand.com,instagram-engineering.com,instagram-help.com,instagram-press.com,instagram-press.net,instagramci.com,instagramcn.com,instagramdi.com,instagramhashtags.net,instagramhilecim.com,instagramhilesi.org,instagramium.com,instagramizlenme.com,instagramkusu.com,instagramlogin.com,instagramm.com,instagramn.com,instagrampartners.com,instagramphoto.com,instagramq.com,instagramsepeti.com,instagramtakipcisatinal.net,instagramtakiphilesi.com,instagramtips.com,instagramtr.com,instagran.com,instagranm.com,instagrem.com,instagrm.com,instagtram.com,instagy.com,instamgram.com,instangram.com,instaplayer.net,instastyle.tv,instgram.com,intagram.com,intagrm.com,intgram.com,kingstagram.com,lnstagram-help.com,oninstagram.com,online-instagram.com,onlineinstagram.com,theinstagramhack.com,web-instagram.net,wwwinstagram.com
-x|X|||x.com,twitter.com,twimg.com,t.co,ads-twitter.com,cms-twdigitalassets.com,periscope.tv,pscp.tv,tellapart.com,tweetdeck.com,twitpic.com,twitter.biz,twitter.jp,twittercommunity.com,twitterflightschool.com,twitterinc.com,twitteroauth.com,twitterstat.us,twtrdns.net,twttr.com,twttr.net,twvid.com,vine.co
-whatsapp|WhatsApp|whatsapp.com||whatsapp.biz,whatsapp.com,whatsapp.net,wa.me,whatsapp-plus.info,whatsapp-plus.me,whatsapp-plus.net,whatsapp.cc,whatsapp.info,whatsapp.org,whatsapp.tv,whatsappbrand.com
-telegram|Telegram|telegram.org||telegram.com,telegram.org,t.me,telegra.ph,telegram.me,telesco.pe,cdn-telegram.org,comments.app,contest.com,fragment.com,graph.org,quiz.directory,tdesktop.com,telega.one,telegram-cdn.org,telegram.dog,telegram.space,tg.dev,ton.org,toncenter.com,tx.me,usercontent.dev
-discord|Discord|||discord.com,discordapp.com,discord.gg,discordapp.net,airhorn.solutions,airhornbot.com,bigbeans.solutions,dis.gd,discord-activities.com,discord.co,discord.design,discord.dev,discord.gift,discord.gifts,discord.media,discord.new,discord.store,discord.tools,discordactivities.com,discordapp.io,discordcdn.com,discordmerch.com,discordpartygames.com,discordsays.com,discordstatus.com,hammerandchisel.ssl.zendesk.com,watchanimeattheoffice.com
-reddit|Reddit|||reddit.com,redd.it,reddit.app.link,redditblog.com,reddithelp.com,redditinc.com,redditmail.com,redditmedia.com,redditspace.com,redditstatic.com,redditstatus.com
-pinterest|Pinterest|||pinterest.com,pinimg.com,pin.it,pinimg.com.cdn.cloudflare.net,pinterest.at,pinterest.be,pinterest.ca,pinterest.ch,pinterest.cl,pinterest.co,pinterest.co.at,pinterest.co.in,pinterest.co.kr,pinterest.co.nz,pinterest.co.uk,pinterest.com.au,pinterest.com.bo,pinterest.com.ec,pinterest.com.mx,pinterest.com.pe,pinterest.com.py,pinterest.com.uy,pinterest.com.vn,pinterest.de,pinterest.dk,pinterest.ec,pinterest.engineering,pinterest.es,pinterest.fr,pinterest.hu,pinterest.id,pinterest.ie,pinterest.in,pinterest.info,pinterest.it,pinterest.jp,pinterest.kr,pinterest.mx,pinterest.net,pinterest.nl,pinterest.nz,pinterest.pe,pinterest.ph,pinterest.pt,pinterest.ru,pinterest.se,pinterest.th,pinterest.tw,pinterest.uk,pinterest.vn,pinterestmail.com
-snapchat|Snapchat|||snapchat.com,sc-cdn.net,snap.com
-signal|Signal|||signal.org,signal.art,signal.group,signal.link,signal.me,signal.tube,signalusers.org,whispersystems.org
-threads|Threads|||threads.net,threads.com
-linkedin|LinkedIn|||linkedin.com,licdn.com,bizographics.com,l-0005.dc-msedge.net,l-0005.l-msedge.net,licdn.cn,licdn.cn.cdn20.com,linkedin.at,linkedin.cn,linkedin.sc.omtrdc.net,lnkd.in
-skype|Skype|||skype.com
-messenger|Messenger|||messenger.com,fbmessenger.com,m.me,nbabot.net
-tumblr|Tumblr|||tumblr.com
-line|LINE|||line.me,line-scdn.net,gcld-line.com,lin.ee,line-apps-beta.com,line-apps-rc.com,line-apps.com,line-beta.me,line-cdn.net,line.biz,line.naver.jp,linecorp.com,linefriends.com,linefriends.com.tw,linegame.jp,linemobile.com,linemyshop.com,lineshoppingseller.com,linetv.tw,nhncorp.jp
-mastodon|Mastodon|||mastodon.social
-bluesky|Bluesky|||bsky.app,bsky.social,bsky.network
-kakao|KakaoTalk|||kakao.com,kakaocdn.net,1thek.com,antenna.co.kr,awesomeent.co.kr,bhent.co.kr,daum.net,daumcdn.net,daumkakao.io,daumpcbang.com,dolphiners.com,fashionbykakao.com,gleline.com,istent.co.kr,jwide.co.kr,kakao.co.kr,kakao.vc,kakaobank.com,kakaobank.io,kakaobankcontent.com,kakaobrain.com,kakaocloud.com,kakaocorp.com,kakaoent.com,kakaoenterprise.com,kakaogamescorp.com,kakaohealthcare.com,kakaoilaas.com,kakaoinvestment.com,kakaomobility.com,kakaopay.com,kakaopaysec.com,kakaopiccoma.com,kakaostyle.com,kakaotalk.jp,kakaovx.com,karechat.ai,kgslb.com,kpinsurances.com,krosspictures.com,lionhearts.co.kr,logosfilm.co.kr,megamon.co.kr,melon.com,metabora.io,msoopent.com,onkakao.net,ootbstudio.co.kr,pastahealth.com,posty.kr,sena.co.kr,shownote.com,starship-ent.com,stuidok110.com,vastenm.com,zigzag.kr,zipcine.com
-viber|Viber|||viber.com,s-bid.rmp.rakuten.com,vbcdn.com,vbcdn.net,viber.co,viber.me
-badoo|Badoo|||badoo.com
-gab|Gab|||gab.com
-parler|Parler|||parler.com
-truthsocial|Truth Social|||truthsocial.com
-clubhouse|Clubhouse|||clubhouse.com,clubhouseapi.com,joinclubhouse.com
-openai|OpenAI|openai.com||openaiapi.com,openai.com,chatgpt.com,oaistatic.com,oaiusercontent.com,browser-intake-datadoghq.com,chat.com,chatgpt.livekit.cloud,chatgpt.site,crixet.com,host.livekit.cloud,o33249.ingest.sentry.io,o33249.ingest.us.sentry.io,oaistatsig.com,openai.com.cdn.cloudflare.net,openai.org,openai.qualtrics.com,openaicom-api-bdcpf8c6d2e9atf6.z01.azurefd.net,openaicom.imgix.net,sora.com,turn.livekit.cloud
-claude|Claude|claude.ai||anthropic.ai,claude.ai,anthropic.com,ant.dev,anthropic.team,antspace.dev,chatbotclaude.com,clau.de,claude.app,claude.com,claude.dev,claude.new,claude.site,claudeacademy.com,claudemcpclient.com,claudemcpcontent.com,claudestudio.com,claudeusercontent.com,servd-anthropic-website.b-cdn.net
-deepseek|DeepSeek|||deepseek.com,deepseeksvc.com
-grok|Grok|||grok.com,x.ai,grokipedia.com
-midjourney|Midjourney|||midjourney.com
-perplexity|Perplexity|||perplexity.ai,perplexity.com,pplx-res.cloudinary.com,pplx.ai
-mistral|Mistral AI|||mistral.ai
-huggingface|Hugging Face|||huggingface.co,hf.co,hf.space
-cohere|Cohere|||cohere.com
-cursor|Cursor|||cursor.com,cursor-cdn.com,cursor.sh,cursorapi.com,cursorvm.com
-meta|Muse|meta.ai||muse.ai,metaaiusercontent.com,graph.facebook.com,b-graph.facebook.com,api.facebook.com,gateway.facebook.com,mqtt.facebook.com,edge-mqtt.facebook.com,mqtt-mini.facebook.com,edge-chat.facebook.com,rupload.facebook.com,z-m-graph.facebook.com,star.facebook.com,edge.facebook.com,meta.ai,meta.com,metaaivm.com
-suno|Suno|||suno.com
-elevenlabs|ElevenLabs|||elevenlabs.io,elevenlabs.com
-replicate|Replicate|||replicate.com
-characterai|Character.AI|||character.ai
-runway|Runway|||runwayml.com
-stablediffusion|Stable Diffusion|||stability.ai
-spotify|Spotify|||spotify.com,scdn.co,spoti.fi,byspotify.com,cdn-spotify-experiments.conductrics.com,lifeatspotify.com,pscdn.co,spotify-everywhere.com,spotify.design,spotify.link,spotifycdn.com,spotifycdn.net,spotifycharts.com,spotifycodes.com,spotifyforbrands.com,spotifyforvendors.com,spotifyjobs.com,tospotify.com
-soundcloud|SoundCloud|||soundcloud.com,sndcdn.com,soundcloud.cloud
-tidal|Tidal|||tidal.com,tidalhifi.com,wimpmusic.com
-deezer|Deezer|||deezer.com,dzcdn.net
-pandora|Pandora|||pandora.com
-bandcamp|Bandcamp|||bandcamp.com,bcbits.com
-lastfm|Last.fm|||last.fm,ws.audioscrobbler.com
-iheartradio|iHeartRadio|||iheartradio.com
-tunein|TuneIn|||tunein.com
-audius|Audius|||audius.co
-shazam|Shazam|||shazam.com
-steam|Steam|||steampowered.com,steamcommunity.com,steamstatic.com,steamcontent.com,a4e8s8k3.map2.ssl.hwcdn.net,client-update.queniuqe.com,csgo.com.cn,csgo.wmsj.cn,dl.steam.clngaa.com,dota2.com,dota2.com.cn,dota2.wmsj.cn,edge.steam-dns.top.comcast.net,f3b7q2p3.ssl.hwcdn.net,gstore.val.manlaxy.com,lv.queniujq.cn,playartifact.com,s.team,st.dl.bscstorage.net,st.dl.eccdnx.com,st.dl.pinyuncloud.com,steam-api.com,steam-chat.com,steam.apac.qtlglb.com,steam.cdn.on.net,steam.cdn.orcon.net.nz,steam.cdn.slingshot.co.nz,steam.cdn.webra.ru,steam.eca.qtlglb.com,steam.naeu.qtlglb.com,steam.ru.qtlglb.com,steam.tv,steamchina.com,steamconnecttest.com,steamdeck.com,steamgames.com,steamos.cloud,steampowered.com.8686c.com,steamserver.net,steamstatic.com.8686c.com,steamusercontent.com,underlords.com,valve.net,wmsjsteam.com,xz.pphimalayanrt.com
-epic|Epic Games|epicgames.com||fortnite.com,unrealengine.com,epicgames.com
-playstation|PlayStation|||playstation.com,playstation.net,playstationnetwork.com,sonyentertainmentnetwork.com
-xbox|Xbox|||xbox.com,xboxlive.com,callersbane.com,forza.net,forzamotorsport.net,forzaracingchampionship.com,forzarc.com,gamepass.com,minecraft-services.net,minecraftservices.com,minecraftshop.com,mojang.com,orithegame.com,renovacionxboxlive.com,tellmewhygame.com,xbox.co,xbox.eu,xbox.org,xbox360.co,xbox360.com,xbox360.eu,xbox360.org,xboxab.com,xboxgamepass.com,xboxgamestudios.com,xboxlive.cn,xboxone.co,xboxone.com,xboxone.eu,xboxplayanywhere.com,xboxservices.com,xboxstudios.com,xbx.lv
-roblox|Roblox|||roblox.com,rbxcdn.com,blox.com,goblocks.com,goblox.com,gooblox.com,humancoexperience.com,rblx.co,rblx.com,rblx.org,rbx.com,rbxinfra.net,rbxlabs.com,rbxtrk.com,ro-blox.com,roadblocks.com,roblocks.com,roblox-api.arkoselabs.com,roblox.ca,roblox.cc,roblox.cl,roblox.co.jp,roblox.co.uk,roblox.de,roblox.dk,roblox.eu,roblox.fr,roblox.hu,roblox.it,roblox.jp,roblox.kr,roblox.mx,roblox.net,roblox.org,roblox.ph,roblox.pt,roblox.sk,roblox.tv,roblox.uk,roblox.us,roblox.vn,robloxcorp.s.llnwi.net,robloxlabs.com,rowblocks.com,rowblox.com
-riotgames|Riot Games|riotgames.com||leagueoflegends.com,valorant.com,riotcdn.net,riotgames.com
-battlenet|Battle.net|battle.net||blizzard.com,battle.net
-ea|EA|||ea.com,anthemgame.com,anthemthegame.com,apexlegends.com,awayoutgame.com,battlefield.com,battlefield1943.com,battlefield3.com,battlefield4.com,battlefield5.com,battlefieldbadcompany2.com,battlefieldheroes.com,battlefieldv.com,battlefront2.com,battlefrontii.com,battlelog.com,bejeweledstars.com,bejewled-stars.com,bioware.com,biowarestore.com,blackboxgames.com,camelot-europe.com,camelotherald.com,camelotherald.net,capitalgames.com,chillingo.com,cncrivals.com,commandandconquer.com,conquerwithcharacter.com,crysis.jp,daoc.net,darkageofcamelot.com,darkness-risen.com,dawngate.com,dawngatechronicles.com,deadspacegame.com,dice.se,dicela.com,dicela.net,dragonage.com,dragonagekeep.com,dragonagemovie.com,dungeonkeeper.cn,dungeonkeeper.com,dungeonkeeper.com.cn,ea-anz-press.com,ea.tt.omtrdc.net,eaaccess.com,eablackbox.com,eacashcard.com,eacodigos.com,eafootballworld.com,eakorea.co.kr,eamirrorsedge.com,eamobile.com,eamythic.com,eamythic.net,eanordic.com,eaplay.com,easports.com,easports.jp,easportsactive.com,easportsactiveonline.com,easportsfootball.com,easportsfootballclub.com,easportsmma.com,easportsworld.com,eastore.com,electronicarts.com,electronicarts.fr,fifastreet.com,fifastreet3.com,frostbite.com,futpromos.com,futunited.com,ghostgames.com,heroesofdragonage.com,hutpromos.com,industrialtoys.com,lordofultima.com,maddenchampionship.com,maddenrewards.com,maddenseason.info,maddenseason.net,maddenseason.org,masseffect.com,masseffectarchives.com,maxis.com,mirrorsedge.com,mirrorsedge.jp,mirrorsedge.net,mirrorsedge2.com,mirrorsedge2d.com,mysims.com,mysimsracing.com,mythicentertainment.com,mythicentertainment.net,mythicgames.com,needforspeed.com,needforspeedboost.com,needforspeeddriftkings.com,needforspeedeliminator.com,needforspeedlightning.com,needforspeedoverdrive.com,needforspeedproven.com,needforspeedredline.com,needforspeedshowdown.com,needforspeedstreetkings.com,needforspeedtakedown.com,needforspeedtherun.com,needforspeedtimeattack.com,needforspeedundergroundeast.com,nfsworld.com,plantsvszombies2.com,play4free.com,playapex.com,pogo.com,pogobeta.com,popcap.com,projectapex.com,pvzgw2.com,pvzheroes.com,rtm.tnt-ea.com,seaofsolitude.com,simcity-buildit.com,simcity.com,skate2.com,spearhead.kr,speedhunters.com,spore.com,ssx3.com,starwarsbattlefront.com,starwarsbattlefront2.com,starwarsfallenorder.com,starwarsjedifallenorder.com,starwarstheoldrepublic.com,swjedifallenorder.com,swjfo.com,swtor.com,swtor.net,teamneedforspeed.com,thedreadwolfrises.com,thesims.com,thesims3.com,thesims4.com,thesimssocial.com,tiberiumalliances.com,tiburon.com,titanfall.com,tnt-ea.com,ultimaforever.com,ultimaonline.com,unravel2.com,unraveltwo.com,uo.com,uoherald.com,visceralgames.com,xdsummit.com,yogify.com
-origin|Origin|||origin.com,origin.tv
-ubisoft|Ubisoft|||ubisoft.com,ubi.com,ubisoft.siteintercept.qualtrics.com,ubisoftconnect.com,uplay.com
-rockstargames|Rockstar Games|||rockstargames.com
-gog|GOG|||gog.com,gog-cdn-lumen.secure2.footprint.net,gog-services.com,gog-statics.com,gog.qtlglb.com,gogalaxy.com
-itch|itch.io|||itch.io
-humble|Humble Bundle|||humblebundle.com
-valve|Valve|||valvesoftware.com
-hoyoverse|HoYoverse|hoyoverse.com||mihoyo.com,hoyolab.com,genshinimpact.com,honkaistarrail.com,hoyoverse.com
-supercell|Supercell|||supercell.com,boombeach.com,brawlstars.com,brawlstarsgame.com,clash.com,clashmini.com,clashofclans.com,clashroyale.com,clashroyaleapp.com,gamesfirsthelsinki.com,hayday.com,haydaygame.com,mo.co,seeurlpcl.com,squadbusters.com,supercell.helpshift.com,supercell.net,supercell.zendesk.com,supercellcreators.com,supercellgames.com,supercellid.com,supercellstore.com,supr.cl
-zynga|Zynga|||zynga.com,zyngaplayersupport.com,zyngapoker.com
-activision|Activision|||activision.com,callofduty.com,callofdutyendowment.com,callofdutyendowment.org,callofdutyleague.com,callofdutymobile.com,crashbandicoot.com,demonware.net,highmoonstudios.com,infinityward.com,ravensoftware.com,sekirothegame.com,sierragames.com,skylanders.com,sledgehammergames.com,solidstate.com,spyrothedragon.com,tonyhawk.com,tonyhawkthegame.com,treyarch.com,worldseriesofwarzone.com
-bethesda|Bethesda|||bethesda.net,beth.games,bethesdagamestudios.com,bethsoft.com,doom.com,elderscrolls.com
-squareenix|Square Enix|||square-enix.com
-atari|Atari|||atari.com
-nintendo|Nintendo|||nintendo.com,nintendo.net,100classicbooks.com,ac-pocketcamp.com,amiibo.com,ayudanintendo.com,bowsersinsidestory.com,dialga.com,diddykongracing.com,dkr.com,donkeykongcountryreturns.com,drmario-world.com,excitebots.com,fire-emblem-heroes.com,fireemblemawakening.com,flipnotestudio.com,giratina.com,gloryofheracles.com,hackyourconsole.com,kirbysepicyarn.com,kirbysuperstarultra.com,kyurem.com,legendofzelda.cn,legendofzelda.com.cn,marioandluigidreamteam.com,mariobroswii.com,mariokart.cn,mariokart.com.cn,mariokart7.com,mariokart8.com,mariosupersluggers.com,miitomo.com,miitomo.com.cn,miiverse.com,nentindo.net,newsupermariobrosu.com,nintendo-europe-sales.com,nintendo-europe.com,nintendo.at,nintendo.be,nintendo.ch,nintendo.co.jp,nintendo.co.kr,nintendo.co.uk,nintendo.co.za,nintendo.com.hk,nintendo.com.pt,nintendo.de,nintendo.dk,nintendo.es,nintendo.eu,nintendo.fi,nintendo.fr,nintendo.it,nintendo.nl,nintendo.no,nintendo.pt,nintendo.ru,nintendo.se,nintendo.tw,nintendo3ds.com,nintendodsi.com,nintendoeurope.com,nintendolabo.cn,nintendonetwork.net,nintendonyc.com,nintendostore.com,nintendoswitch.cn,nintendoswitch.com,nintendoswitch.com.cn,nintendoswitch.net,nintendoswitchtogether.com,nintendowii.com,personaltrainermath.com,playnintendo.com,pokedex3d.com,pokemon-moon.com,pokemon-sun.com,pokemon-sunmoon.com,pokemon-unitepgame.com,pokemon.com,pokemonbank.com,pokemonblackwhite.com,pokemonbw.com,pokemonchampionships.com,pokemongoldsilver.com,pokemonhome.com,pokemonletsgoeevee.com,pokemonletsgopikachu.com,pokemonmysterydungeon.com,pokemonpicross.com,pokemonplatinum.com,pokemonrubysapphire.com,pokemonsunmoon.com,pokemonswordshield.com,pokemonultrasunmoon.com,pokemonvgc.com,pokemonwifi.net,splatoon2tournament.com,starfox.com,supermario.com,supermario3dworld.com,supermariobros.com.cn,supermariogalaxy.com,supermariorun.com,superpapermario.com,supersmashbros.cn,supersmashbros.com.cn,thelegendarystarfy.com,thewonderful101.com,wariolandshakeit.com,wariowarediy.com,wii-u.com,wiifit.com,wiifitu.com,wiipartyu.com,wiisports.com,wiisportsresort.com,wiiugamepad.com,wiivc.net,xenoblade.com,xn--mts47c3w9b1qr.cn,xn--mts47c3w9b1qr.net,yoshisnewisland.com
-minecraft|Minecraft|||minecraft.net
-google|Google|google.com||google.cn,goo.gl,g.co,google-analytics.com,android.com,google.dev,withgoogle.com,google.org,google.net,google.com,googleapis.com,gstatic.com,gmail.com,googleusercontent.com,ggpht.com,doubleclick.net,googlesyndication.com,googleadservices.com,googletagmanager.com,googlesource.com,ai.google.dev,ai.studio,antigravity-unleash.goog,antigravity.google,deepmind.com,deepmind.google,flow.google,gemini.google,generativeai.google,jules.google,labs.google,notebook.google,notebooklm.google,opal.google,stitch.withgoogle.com
-notion|Notion|||notion.so,notion.site,notion-static.com,notion-status.com,notion.com,notion.new,notionusercontent.com
-slack|Slack|||slack.com,slack-core.com,slack-edge.com,slack-files.com,slack-imgs.com,slack-msgs.com,slack-redir.net,slackb.com,slackcertified.com,slackdemo.com,slackhq.com
-zoom|Zoom|zoom.us||zoomgov.com,zoom.video,zoomcdn.com,zoom.us,zoom.com,zoom.com.cn
-dropbox|Dropbox|||dropbox.com,dropboxusercontent.com,addtodropbox.com,dash.ai,db.tt,docsend.com,dropbox-dns.com,dropbox.tech,dropbox.zendesk.com,dropboxapi.com,dropboxbusiness.com,dropboxcaptcha.com,dropboxexperiment.com,dropboxforum.com,dropboxforums.com,dropboxinsiders.com,dropboxlegal.com,dropboxmail.com,dropboxpartners.com,dropboxstatic.com,dropboxteam.com,getdropbox.com,hellofax.com,hellosign.com
-box|Box|||box.com
-github|GitHub|github.com||github.dev,githubstatus.com,github.blog,github.community,github.com,githubusercontent.com,github.io,raw.githubusercontent.com,githubassets.com,copilot-workspace.githubnext.com,githubcopilot.com
-gitlab|GitLab|||gitlab.com,gitlab-assets.oss-cn-hongkong.aliyuncs.com,gitlab-static.net,gitlab.io,gitlab.net
-stackoverflow|Stack Overflow|||stackoverflow.com,stackexchange.com,sstatic.net,askubuntu.com,blogoverflow.com,codeforaliving.io,mathoverflow.net,serverfault.com,stackapps.com,stackauth.com,stackmod.blog,stackoverflow.blog,stackoverflow.co,stackoverflow.email,stackoverflow.help,stackoverflow.net,stackoverflowbusiness.com,stackoverflowcareers.com,stackoverflowjobs.com,stackoverflowsolutions.com,stackoverflowteams.com,stacksnippets.net,superuser.com,tex-talk.net,thesffblog.com
-wikipedia|Wikipedia|wikipedia.org||wikipedia.com,wikipedia.org,wikimedia.org,mediawiki.org,toolforge.org,w.wiki,wikibooks.org,wikidata.org,wikimediacloud.org,wikimediafoundation.org,wikinews.org,wikiquote.org,wikisource.org,wikiversity.org,wikivoyage.org,wiktionary.org,wmcloud.org,wmflabs.org,wmfusercontent.org
-figma|Figma|||figma.com
-adobe|Adobe|||adobe.com,10xfotolia.com,2o7.net,acrobat.com,adbecrsl.com,adobe-aemassets-value.com,adobe-audience-finder.com,adobe-video-partner-finder.com,adobe.io,adobe.ly,adobeaemcloud.com,adobeaemcloud.net,adobeawards.com,adobecc.com,adobecce.com,adobeccstatic.com,adobecontent.io,adobecreativityawards.com,adobedc.cn,adobedc.net,adobedemo.com,adobedtm.com,adobeereg.com,adobeexchange.com,adobeexperienceawards.com,adobegov.com,adobehiddentreasures.com,adobejanus.com,adobeku.com,adobelanding.com,adobelogin.com,adobeoobe.com,adobeplatinumclub.com,adobeprojectm.com,adobesc.com,adobesign.com,adobesigncdn.com,adobespark.com,adobess.com,adobestats.io,adobestock.com,adobetag.com,adobetarget.com,adobetcstrialdvd.com,adobetechcomm.com,adobetechcommcallback.com,adobetechcommdemo.com,adobexdplatform.com,assetsadobe.com,authorxml.com,bluefootcms.com,businesscatalyst.com,ccnsite.com,ccpsx.com,compresspdf.new,cotolia.com,creativecloud.com,creativesdk.com,demdex.net,developria.com,dollarfotoclub.com,dollarphotoclub.com,dollarphotosclub.com,douwriteright.com,echocdn.com,echosign.com,edgefonts.net,enablementadobe.com,ffotolia.com,fiotolia.com,foftolia.com,fonolia.com,fotiolia.com,fotoiia.com,fotolia-noticias.com,fotolia.cc,fotolia.com,fotolia.tv,fotolja.com,fptolia.com,ftcdn.net,gfotolia.com,gostorego.com,imagineecommerce.com,macromedia.com,mageconf.com,mageconf.com.ua,magento.com,magento.net,magentocommerce.com,magentoliveconference.com,magentomobile.com,marketing-cloud.com,marketing-nirvana.com,marketo.co.uk,marketo.com,marketo.net,marketo.tv,marketodesigner.com,marketolive.com,mktdns.com,mkto-c0100.com,mktorest.com,mktroute.com,mobilemarketo.com,motolia.com,omniture.com,omtrdc.net,ood.opsource.net,pdf.new,photolia.net,photoshop.com,placesdocs.com,revenue-performance-management.com,s2stagehance.com,scene7.com,sign.new,sundanceignite2016.com,tenbyfotolia.com,toutapp.com,tubemogul.com,typekit.com,typekit.net,votolia.com,worldsecureemail.com,worldsecuresystems.com
-microsoft|Microsoft|microsoft.com||msedge.net,office365.com,live.net,copilot.com,windows.net,azureedge.net,msecnd.net,microsoftstore.com,microsoft.cn,office.net,sharepoint.cn,bing.net,msftconnecttest.com,microsoft.com,office.com,outlook.com,live.com,appcenter.ms,microsoftonline.com,windowsupdate.com,msn.com,bing.com,sharepoint.com,windows.com,microsoft365.com,hotmail.com,onedrive.com,azure.com,visualstudio.com,vsassets.io,adaptivecards.io,api-extractor.com,apisof.net,az764295.vo.msecnd.net,bingsettingssearch.trafficmanager.net,blazor.net,botframework.com,codethemicrobit.com,default.exp-tas.com,devopsassessment.net,dot.net,dtlgalleryint.cloudapp.net,gamesstack.com,graphengine.io,insiderdevtour.com,jwt.ms,microbit.org,microsoftadc.com,microsoftgamestack.com,microsoftiotinsiderlabs.com,microsoftreactor.cn,microsoftreactor.com.cn,microsoftreactor.info,microsoftreactor.net,microsoftreactor.org,microsoftsilverlight.com,microsoftsilverlight.net,microsoftsilverlight.org,microsoftsqlserver.com,mmdnn.com,mono-project.com,msdn.com,msinnovationchallenge.com,mspairlift.com,msropendata.com,nuget.org,nugettest.org,opentranslatorstothings.org,poshtestgallery.cloudapp.net,poshtestgallery.com,psg-int-centralus.cloudapp.net,psg-int-eastus.cloudapp.net,pwabuilder.com,reactorms.com.cn,rink.hockeyapp.net,sankie.net,sqlserveronlinux.com,timelinestoryteller.com,uwpcommunitytoolkit.com,vfsforgit.com,vfsforgit.org,visualstudio-staging.com,visualstudio.co,visualstudio.co.uk,visualstudio.eu,visualstudio.net,vscode-cdn.net,vscode-sync-insiders.trafficmanager.net,vscode-sync.trafficmanager.net,vscode-unpkg.net,vscode-webview.net,vscode.dev,vscodeedu.app,vscodeedu.com,vsmarketplacebadge.apphb.com,xamarin.com
-apple|Apple|apple.com||apple.news,apple.co,applemusic.com,aaplimg.com,apple-dns.net,icloud.com.cn,apple.com.cn,appstore.com,itunes.com,apple.com,icloud.com,cdn-apple.com,mzstatic.com,icloud-content.com,tv.applemusic.com
-evernote|Evernote|||evernote.com
-asana|Asana|||asana.com
-trello|Trello|||trello.com,trellocdn.com
-monday|Monday.com|||monday.com
-clickup|ClickUp|||clickup.com
-airtable|Airtable|||airtable.com
-miro|Miro|||miro.com
-todoist|Todoist|||todoist.com
-grammarly|Grammarly|||grammarly.com
-nordvpn|NordVPN|||nordvpn.com,nordcdn.com
-overleaf|Overleaf|||overleaf.com
-proton|Proton|||proton.me,protonmail.com
-tutanota|Tuta|||tuta.com,keemail.me,tuta.io,tutamail.com,tutanota.com,tutanota.de
-mega|MEGA|||mega.nz,mega.co.nz,mega.io,megaad.nz,megapay.nz,megas4.com,transfer.it
-fastmail|Fastmail|||fastmail.com
-canva|Canva|||canva.com,affinity.api.serifservices.com,affinity.studio,canvastatus.com
-expressvpn|ExpressVPN|||expressvpn.com
-surfshark|Surfshark|||surfshark.com
-protonvpn|Proton VPN|||protonvpn.com
-mullvad|Mullvad|||mullvad.net
-amazon|Amazon|||amazon.com,media-amazon.com,a2z.com,aboutamazon.cn,aboutamazon.co.uk,aboutamazon.com,aboutamazon.com.au,aboutamazon.de,aboutamazon.es,aboutamazon.eu,aboutamazon.fr,aboutamazon.in,aboutamazon.it,aboutamazon.jp,aboutamazon.pl,aboutamazon.sg,alexa.com,alexafund.cn,alexafund.com.cn,amaaozn.com,amazon-adsystem.com,amazon-fashions.com,amazon-jp-recruiting.com,amazon-lantern.com,amazon-launchpad.com,amazon.ae,amazon.ca,amazon.cl,amazon.cn,amazon.co.jp,amazon.co.uk,amazon.co.za,amazon.com.au,amazon.com.be,amazon.com.br,amazon.com.co,amazon.com.mx,amazon.com.ng,amazon.com.tr,amazon.de,amazon.dev,amazon.eg,amazon.es,amazon.fr,amazon.ie,amazon.in,amazon.it,amazon.jobs,amazon.jp,amazon.lu,amazon.nl,amazon.pl,amazon.red,amazon.sa,amazon.se,amazon.sg,amazonalexavoxcon.com,amazonauthorinsights.com,amazonbusiness.cn,amazonbusiness.com.cn,amazonbusiness.org,amazonbusinessblog.com,amazonchoice.cn,amazonchoice.com.cn,amazonchoices.cn,amazonchoices.com.cn,amazondevicesupport.com,amazonfctours.com,amazonianblog.com,amazonimages.com,amazoninspire.cn,amazoninspire.com.cn,amazonlaunchpad.cn,amazonlaunchpad.com,amazonlaunchpad.com.cn,amazonlending.com.cn,amazonliterarypartnership.com,amazonlumberyard.wang,amazonnow.cn,amazonnow.com.cn,amazonpay.com,amazonpay.in,amazonsdi.com,amazonstudiosguilds.com,amazontrust.com,amazonvideodirect.com,amzn.asia,amzn.com,amzn.to,amznl.com,assoc-amazon.cn,associates-amazon.com,audible.com,awstrust.com,createspace.com,gameon-masters.com,gdansk-amazon.com,images-amazon.com,images-cn-8.ssl-images-amazon.com,images-cn.ssl-images-amazon.com,images-eu.ssl-images-amazon.com,images-fe.ssl-images-amazon.com,images-na.ssl-images-amazon.com,kindle.cn,kindle.co.jp,kindle.co.uk,kindle.com,kindle.de,kindle.es,kindle.fr,kindle.in,kindle.it,kindle.jp,kindleoasis.cn,kindleoasis.com,kindleoasis.com.cn,kindleoasis.info,kindleoasis.jp,kindleoasis.org,kindleoasis.us,kindleoasisnews.com,kindleproject.com,msh.amazon.co.uk,primeday.cn,primeday.com.cn,primeday.info,prod.service.minerva.devices.a2z.com,seattlespheres.com,serving-sys.com,siege-amazon.com,ss2.us,ssl-images-amazon.com,static.siege-amazon.com,ueberamazon.de,wfm.com,wholecitiesfoundation.org,wholefoods.com,wholefoodsmarket.co.uk,wholefoodsmarket.com,wholekidsfoundation.org,wholeplanetfoundation.org,yamaxun.cn,yamaxun.com,z.cn
-ebay|eBay|||ebay.com,21centuryaccess.com,4ebaytraders.com,achievementanalytics.com,adcommerce.cn,adcommerce.tv,appforebay.cn,appsonebay.net,asebay.com,automobile.fr,baazee.com,bidbay.com,bidorbuyindia.com,billpoint.com,billpoint.info,billpoint.tv,billpoint.us,billpointnewzealand.com,blogebay.com,bookclubcorner.com,builtfromebay.com,buyitnow.com,buyitnow.net,buyitnow.org,buyitnow.tv,buyitnowshop.net,cafr.ca,carebay.com,cargigileads.com,cdn-terapeak.com,cebay.com,collective99.com,commerceos.com,connectcommerce.cn,connectcommerce.com.cn,connectcommerce.hk,connectcommerce.info,connectcommerce.tv,connectedcommerce.cn,connectedcommerce.com,connectedcommerce.tv,crececonebay.com,creditcardsbay.com,cyber-bay.cn,cyber-bay.com.cn,cyber-bay.info,cyber-bay.org,dba.dk,dealbay.com,dealtime.com,didce.com,douya.org,dreamtoplay.com,e-bay.com,e-bay.it,e-bay.net,eachpay.com,eachpay.net,ebahy.com,ebay-authenticate.net,ebay-confirm.com,ebay-course.com,ebay-cz.com,ebay-delivery.com,ebay-discoveries.com,ebay-fashion.com,ebay-inc.com,ebay-inc.net,ebay-inc.org,ebay-online.com,ebay-sales.com,ebay-stories.com,ebay-us.com,ebay-vacation.com,ebay.at,ebay.be,ebay.ca,ebay.ch,ebay.cn,ebay.co.nz,ebay.co.uk,ebay.co.ve,ebay.co.za,ebay.com.ar,ebay.com.au,ebay.com.cn,ebay.com.ec,ebay.com.hk,ebay.com.mt,ebay.com.my,ebay.com.ph,ebay.com.sg,ebay.de,ebay.es,ebay.fr,ebay.ie,ebay.in,ebay.it,ebay.jp,ebay.lt,ebay.mn,ebay.net.cn,ebay.nl,ebay.org,ebay.org.cn,ebay.ph,ebay.pk,ebay.pl,ebay.sg,ebay.us,ebay.vn,ebay.yn.cn,ebay.zj.cn,ebay25.com,ebay68.com,ebaya.com,ebayads.com,ebayads.net,ebayadvertising.cn,ebayadvertising.com,ebayanunsios.net,ebayauction.com,ebayaustralia.com,ebayauthenticate.com.cn,ebaybags.com,ebaybank.com,ebaybenefits.com,ebayboutique.com,ebayca.com,ebayca.org,ebaycafe.com,ebaycar.com,ebaycareers.com,ebaycbt.co.kr,ebaycdn.net,ebaychina.net,ebayclassifieds.cn,ebayclassifieds.com,ebayclassifieds.com.cn,ebayclassifieds.info,ebayclassifieds.org,ebayclassifieds.tv,ebayclassifiedsgroup.com,ebayclassifiedsgroup.info,ebayclassifiedsgroup.org,ebayclassifies.com,ebayclub.com,ebaycoins.com,ebaycom.com,ebaycommercenetwork.com,ebaycourse.com,ebayd.com,ebayde.com,ebaydesc.cn,ebaydesc.com.cn,ebaydlassifieds.com,ebaydns.cn,ebaydts.com,ebayedu.com,ebayeletro.com,ebayenterprise.cn,ebayenterprise.com,ebayenterprise.com.cn,ebayenterprise.info,ebayenterprise.net,ebayenterprise.tv,ebayetc.com,ebayexpress.sg,ebayfashion.com,ebayfashion.net,ebayforcharity.org,ebayforeclosure.org,ebayfrance.com,ebayglobalshipping.com,ebaygroup.com,ebayhabit.com,ebayheels.com,ebayhots.com,ebayimg.com,ebayinc.com,ebayinc.net,ebayinc.org,ebayincconnectedcommerce.net,ebayinkblog.com,ebayinternetsalestax.com,ebayit.com,ebayjewelry.com,ebayjob.com,ebayla.org,ebaylisting.com,ebaylocal.net,ebaylocationsdevacances.com,ebaymag.com,ebaymainstreet.com,ebaymall.com,ebaymarketplace.net,ebaymotors.ca,ebaymotors.cn,ebaymotors.com,ebaymotors.com.cn,ebaymotors.org,ebaymotorsblog.com,ebaynow.com,ebaynyc.com,ebayon.com,ebayon.net,ebayoncampus.com,ebayopen.com,ebayopensource.com,ebayopensource.net,ebaypakistan.net,ebaypark.com,ebayparts.com,ebaypedia.cn,ebaypedia.com.cn,ebayprivacycenter.com,ebayqq.com,ebayradio.com,ebayrtm.com,ebayseller.com,ebayshoesstore.com,ebayshop.com,ebayshop111.com,ebayshopping.cn,ebayshopping.com.cn,ebayshopping.org,ebaysocial.com,ebaysocial.ru,ebaysoho.com,ebaysohos.com,ebaystatic.cn,ebaystatic.com,ebaystore.com,ebaystore77.com,ebaystores.cn,ebaystyle.com,ebaysweden.com,ebayt.com,ebaytechblog.com,ebaytopratedseller.net,ebaytrading.com,ebaytradingassistant.com,ebaytv.org,ebayuae.net,ebayvakantiehuizen.com,ebayvalet.com,ebayvietnam.net,ebayworlds.com,ebayy.com,edisebay.com,eebay.com,epinions.com,eu-consumer-empowerment.com,expertmaker.com,fairmarket.com,fragrancebay.com,francemail.com,gittigidiyor.net,gittigidiyorsikayet.com,gumtree.sg,half.com,half.com.cn,half.tv,halfcanada.com,halfjapan.com,handbagsoutletebay.com,iebay.com,irribay.com,itsbetterwhenyouwinit.com,jijiji.ca,kiji.ca,kijii.ca,kijij.ca,kijiji.ca,kijijiauto.ca,kijijiautos.ca,kijijidns.cn,kijijidns.com.cn,kijijiforbusiness.ca,kijijii.ca,kijijiraps.ca,kijji.ca,kijjiji.ca,liketwice.com,listinganalytics.net,liveauction.com,marketexecutive.net,milofetch.com,mobile.de,mobileinternational.com,mobileinternational.com.cn,musicbay.net,myconstructionworld.net,myebay.com,nebay.net,nexcat.com,nexpart.com,nexpart.tv,paisapay.cc,paisapay.info,paisapay.tv,premobay.com,privatemarketplaces.net,privatemarketplaces.us,prostores.cn,prostores.com,prostores.com.cn,q10.jp,qoo10.jp,renchead.com,rethink.net,shopibay.net,shoping.com,sourcingforebay.com.cn,sourcingforebay.net,sourcingforebay.tv,speybay.com,storesense.com,svpply.com,tearapeak.com,telebay.com,telesell.com,terapeack.com,terapeak.ca,terapeak.cn,terapeak.com,terapeak.com.hk,terapeak.hk,terapeak.info,teraperk.com,terrapeak.com,texttobuy.org,thebayuk.com,theebayshop.com,theopportunityproject.org,towerauction.com,vendu.com,watch-ebay.org,weareebay.com,whisolutions.com,wrenchead.com,wwwdecide.com,wwwebay.com,wwwebay.net,wwwwebay.com,xindelu.com,xn--3et96bj49ahpq.com,xn--4vq475g.com,xn--4vq477m.com,xn--7hv594h.com,xn--7hvy28f.cn,xn--hb4aw0g.com,xn--q41am8x.com,xn--qoq462m.com,xn--tkry91n.com,xn--ubt498knmf.com,xn--xsq421m.com,xn--xsq605n.com,xn--xsq959n.com,xn--yf1at58a.com,xxbay.com,yibei.org
-paypal|PayPal|||paypal.com,account-paypal.info,account-paypal.net,account-paypal.org,accountpaypal.com,accountpaypal.net,accountpaypal.org,anfutong.cn,anfutong.com,anfutong.com.cn,beibao.cn,beibao.com,beibao.com.cn,bill-safe.com,billmelater.com,billmelater.info,billmelater.net,bml.info,braintreegateway.com,braintreegateway.tv,braintreepayments.com,braintreepayments.info,braintreepayments.org,braintreepayments.tv,braintreepaymentsolutions.com,braintreeps.com,briantreepayments.net,briantreepayments.tv,buyfast-paysmart.net,card.io,cash2.com,cashify.com,cashify.net,devtools-paypal.com,experiencebillmelater.com,filipino-music.net,fundpaypal.com,getbraintree.com,gmoney.org,i-o-u.info,krakenjs.com,loanbuilder.com,login-paypal.com,login-paypal.info,mywaytopay.info,mywaytopay.net,pa9pal.com,paaypal.com,paily.net,paily.org,paipal.com,pavpal.com,paydiant.com,paylike.com,paypa1.com,paypa1.org,paypaal.com,paypal-activate.com,paypal-activate.info,paypal-activate.org,paypal-apac.com,paypal-apps.com,paypal-biz.com,paypal-brandcentral.com,paypal-business.com,paypal-business.net,paypal-business.org,paypal-cardcash.com,paypal-cash.com,paypal-center.com,paypal-center.info,paypal-center.net,paypal-center.org,paypal-communication.com,paypal-communications.com,paypal-communications.net,paypal-community.com,paypal-community.net,paypal-comunidad.com,paypal-corp.com,paypal-database.com,paypal-database.us,paypal-donations.com,paypal-dynamic.com,paypal-engineering.com,paypal-europe.com,paypal-excelinvoicing.com,paypal-exchanges.com,paypal-forward.com,paypal-galactic.com,paypal-gift.com,paypal-gifts.com,paypal-gpplus.com,paypal-here.com,paypal-hrsystem.com,paypal-innovationlab.com,paypal-integration.com,paypal-japan.com,paypal-knowledge.com,paypal-labs.com,paypal-latam.com,paypal-learning.com,paypal-login.com,paypal-login.info,paypal-login.org,paypal-login.us,paypal-luxury.com,paypal-mainstreet.net,paypal-marketing.com,paypal-media.com,paypal-merchantloyalty.com,paypal-mobilemoney.com,paypal-network.org,paypal-notice.com,paypal-notify.com,paypal-online.info,paypal-online.net,paypal-online.org,paypal-optimizer.com,paypal-pages.com,paypal-photocard.com,paypal-plaza.com,paypal-portal.com,paypal-prepagata.com,paypal-prepagata.net,paypal-prepaid.com,paypal-profile.com,paypal-proserv.com,paypal-qrshopping.org,paypal-recargacelular.com,paypal-redeem.com,paypal-referral.com,paypal-retail.com,paypal-scoop.com,paypal-search.com,paypal-secure.net,paypal-secure.org,paypal-security.net,paypal-security.org,paypal-service.org,paypal-signin.com,paypal-signin.us,paypal-special.com,paypal-specialoffers.com,paypal-sptam.com,paypal-status.com,paypal-support.com,paypal-survey.com,paypal-survey.org,paypal-team.com,paypal-viewpoints.net,paypal.ca,paypal.com.cn,paypal.com.hk,paypal.com.sg,paypal.hk,paypal.info,paypal.jp,paypal.me,paypal.net.cn,paypal.org.cn,paypal.so,paypal.us,paypalbeacon.com,paypalbenefits.com,paypalbrasil.com,paypalcommunity.cn,paypalcommunity.com,paypalcommunity.net,paypalcommunity.org,paypalcorp.com,paypalcredit.com,paypalcreditcard.com,paypalgivingfund.org,paypalhere.cn,paypalhere.com,paypalhere.com.cn,paypalhere.info,paypalhere.net,paypalhere.org,paypalhere.tv,paypali.net,paypalinc.com,paypalindia.com,paypalinsuranceservices.org,paypall.com,paypallabs.com,paypalme.com,paypalnet.net,paypalnet.org,paypalnetwork.info,paypalnetwork.net,paypalnetwork.org,paypalobjects.com,paypalonline.net,paypalonline.org,paypalprepagata.com,paypalprepagata.net,paypalservice.com,paypalshopping.com,paypalshopping.net,paypalsurvey.com,paypalx.com,paypaly.com,payppal.com,payypal.com,pdncommunity.com,pp-soc.com,ppaypal.com,pppds.com,pypl.com,pypl.info,pypl.net,pypl.tv,s-xoom.com,secure-paypal.info,securepaypal.info,simility.com,sslpaypal.org,swiftbank.info,swiftbank.us,swiftcapital.com,swiftfinancial.com,swiftfinancial.info,swiftfinancial.net,thepaypalshop.com,theshoppingexpresslane.net,venmo-touch.com,venmo.info,venmo.net,venmo.org,webmoneyinfo.com,wiremoneytoirelandwithxoomeasierandcheaper.com,www-paypal.info,www-paypal.us,wwwxoom.com,xn--bnq297cix3a.cn,xoom-experience.com,xoom.com,xoom.io,xoom.net.cn,xoom.us,xoomcom.com
-etsy|Etsy|||etsy.com
-shopify|Shopify|||shopify.com,myshopify.com,shop.app,shopify.dev,shopifycdn.com,shopifycloud.com,shopifystatus.com,shopifysvc.com
-airbnb|Airbnb|||airbnb.com,abb.travel,accomable.com,airbnb.ae,airbnb.al,airbnb.am,airbnb.at,airbnb.az,airbnb.ba,airbnb.be,airbnb.ca,airbnb.cat,airbnb.ch,airbnb.cl,airbnb.cn,airbnb.co.cr,airbnb.co.id,airbnb.co.il,airbnb.co.in,airbnb.co.kr,airbnb.co.nz,airbnb.co.uk,airbnb.co.ve,airbnb.co.za,airbnb.com.ar,airbnb.com.au,airbnb.com.bo,airbnb.com.br,airbnb.com.bz,airbnb.com.co,airbnb.com.ec,airbnb.com.ee,airbnb.com.gt,airbnb.com.hk,airbnb.com.hn,airbnb.com.hr,airbnb.com.kh,airbnb.com.mt,airbnb.com.my,airbnb.com.ni,airbnb.com.pa,airbnb.com.pe,airbnb.com.ph,airbnb.com.py,airbnb.com.ro,airbnb.com.sg,airbnb.com.sv,airbnb.com.tr,airbnb.com.tw,airbnb.com.ua,airbnb.com.vn,airbnb.cz,airbnb.de,airbnb.dk,airbnb.es,airbnb.fi,airbnb.fr,airbnb.gr,airbnb.gy,airbnb.hu,airbnb.ie,airbnb.is,airbnb.it,airbnb.jp,airbnb.la,airbnb.lt,airbnb.lu,airbnb.lv,airbnb.me,airbnb.mx,airbnb.nl,airbnb.no,airbnb.org,airbnb.pl,airbnb.pt,airbnb.rs,airbnb.ru,airbnb.se,airbnb.si,airbnb.tools,airbnb.travel,muscache.com,vamo.com
-booking|Booking.com|||booking.com,booking.cn,bstatic.com
-agoda|Agoda|||agoda.com
-expedia|Expedia|||expedia.com
-tripadvisor|Tripadvisor|||tripadvisor.com
-uber|Uber|||uber.com,uber-assets.com,ubereats.com
-lyft|Lyft|||lyft.com
-doordash|DoorDash|||doordash.com
-grubhub|Grubhub|||grubhub.com
-deliveroo|Deliveroo|||deliveroo.com
-walmart|Walmart|||walmart.com,w-mt.co,wal-mart.com,wal.co,walmart-content.com,walmart.cn,walmart.pharmacy,walmartimages.com,wmt.co
-target|Target|||target.com,targetimg1.com
-bestbuy|Best Buy|||bestbuy.com,bby.com,bbycastatic.ca,bbycloud.com,bbycontent.com,bbycontent.net,bbyintl.com,bbystatic.com,bbyurl.us,bestbhy.com,bestbuy-audio.com,bestbuy-communityrelations.com,bestbuy-giftcard.info,bestbuy-int.com,bestbuy-jobs.com,bestbuy.ca,bestbuy.cn,bestbuy.com.cn,bestbuy.com.mx,bestbuy.info,bestbuy24x7solutions.com,bestbuybusiness.com,bestbuybusinessadvantageaccount.com,bestbuycanada.ca,bestbuycanada.com,bestbuycanadaltd.ca,bestbuycharityclassic.com,bestbuycoffeemakers.com,bestbuyethics.com,bestbuyforbusiness.ca,bestbuygsm.com,bestbuyideax.com,bestbuyphotoworkshoptours.com,bestbuyrewards.com,bestbuyrewardzone.ca,bestbuys.com,bestbuysgeeksquad.com,bestbuysolutions.net,bestbuystores.com,bestbuytradein.com,bestbuyus.com,besztbuy.com,bextbuy.com,bienvenuechezbestbuy.ca,cowboom.com,dealtree.org,futureshop.ca,geek-squad-support.com,geek-squad.net,geek-squad.org,geek-squads.net,geeksquad.ca,geeksquad.cc,geeksquad.com,geeksquad.net,geeksquad.tv,geeksquadcares.com,geeksquadcentral.com,geeksquadforums.com,geeksquadonline.com,geeksquadprotectionplan.org,geeksquadservices.org,geeksquadwebroot.org,gscanada.info,gsccdn.com,gslink.us,initproducts.com,magnoliaav.com.cn,mybestbuy.com,mybestbuyclaims.com,myrewardzone.com,myrz.com,onlinegeeksquad.com,pacifickitchenandhome.com,rocketfishproducts.com,techliquidators.com,tiendabestbuy.com,unbrandedproducts.com,welcometobestbuy.ca,wolfatbestbuy.com,wolfatbestbuy.net,www-bestbuystores.com
-wish|Wish|||wish.com
-costco|Costco|||costco.com,costco-static.com,costcobusinessdelivery.com
-ikea|IKEA|||ikea.com,ikea.ae,ikea.at,ikea.au,ikea.be,ikea.bg,ikea.bh,ikea.ca,ikea.ch,ikea.cl,ikea.cn,ikea.co.at,ikea.co.ca,ikea.co.de,ikea.co.id,ikea.co.il,ikea.co.jp,ikea.co.kr,ikea.co.om,ikea.co.ph,ikea.co.pl,ikea.co.th,ikea.co.uk,ikea.com.au,ikea.com.cy,ikea.com.de,ikea.com.do,ikea.com.eg,ikea.com.gr,ikea.com.hk,ikea.com.in,ikea.com.kw,ikea.com.lv,ikea.com.mx,ikea.com.my,ikea.com.om,ikea.com.pl,ikea.com.pr,ikea.com.pt,ikea.com.ro,ikea.com.ru,ikea.com.sa,ikea.com.sg,ikea.com.tr,ikea.com.tw,ikea.com.ua,ikea.cz,ikea.de,ikea.dk,ikea.do,ikea.ee,ikea.eg,ikea.es,ikea.fi,ikea.fr,ikea.gr,ikea.hk,ikea.hr,ikea.hu,ikea.ie,ikea.in,ikea.is,ikea.it,ikea.jo,ikea.jp,ikea.kr,ikea.lt,ikea.lv,ikea.ma,ikea.mx,ikea.my,ikea.net,ikea.nl,ikea.no,ikea.om,ikea.ph,ikea.pl,ikea.pr,ikea.pt,ikea.qa,ikea.ro,ikea.rs,ikea.ru,ikea.sa,ikea.sg,ikea.si,ikea.sk,ikea.ua,ikea.us,ingka-dt.cn,ingka-internal.cn,ingka-system.cn,ingka.com,ingka.dev,ingkacentres.com
-nike|Nike|||nike.com,air-nike-shoes.com,airmax360.com,beijingnike.com,betternike.com,buynikechina.com,cheap-nike.com,cheapnikedunks.com,cheapnikeoutlet.com,classicnike.com,cnnikebrand.com,customnikeshoes.com,easynike.com,eenike.com,fashionnike.com,finenike.com,foampositeshoes.com,goldnikeclub.com,gonike.com,handbags-nike.com,hightopnikes.com,idnike.com,inikesneakers.com,just-do-it.cn,justdoit.us,kicksnike1.com,kidsnikeshoes.com,mynike.com,nike-air-max.com,nike-dunksb.com,nike-fr.com,nike-org.com,nike-shox.cn,nike-uk.com,nike-us.com,nike-usa.com,nike.ci,nike.cn,nike.com.br,nike.com.hk,nike.gy,nike.hk,nike.host,nike.shop,nike.us,nike.xn--hxt814e,nike0594.com,nike23.com,nikeadidas.com,nikeairhuarache.com,nikeairmax.com,nikeairmaxs.com,nikeairmaxshoes.com,nikeairrift.com,nikeasia.com,nikeaustralia.com,nikeaw77.com,nikeb.com,nikebbn.com,nikebetrue.com,nikebetterworld.cn,nikebetterworld.com,nikebetterworld.com.cn,nikebetterworld.info,nikebetterworld.net,nikebetterworld.org,nikebiz.info,nikebuy.com,nikeby.com,nikecdn.com,nikechina.cn,nikechosen.com,nikecloud.com,nikeclub.com,nikecompany.com,nikeconfluence.com,nikecraft.com,nikedawn.com,nikedunks.net,nikedunksshoes.com,nikeelite.com,nikefactorystore.com,nikefind.com,nikefirm.com,nikefoamposites.com,nikefoampositeshoes.com,nikefootballcleats.com,nikefootballgloves.com,nikefootballjersey.com,nikefoundation.org,nikefr.com,nikefrance.com,nikefree.com,nikefreeshoes.com,nikefuelband.com,nikegadgets.com,nikegenealogy.com,nikegolf.ca,nikegolf.cn,nikegrid.com,nikehelp.com,nikehightops.com,nikehyperdunk.com,nikeid.cn,nikeid.com.cn,nikeidshoes.com,nikeinc.com,nikeinc.com.cn,nikeincchemistry.com,nikeinstock.com,nikeit.com,nikeitalia.com,nikeitaly.com,nikekd.com,nikekid.com,nikelab.cn,nikelab.com.cn,nikelink.com,nikeliuxiang.cn,nikeliuxiang.com,nikeliuxiang.com.cn,nikelives.com,nikelunarglide.com,nikemall.cn,nikemall.com.cn,nikemarketing.com,niken7.com,nikenews.com,nikeonlinestore.com,nikeoutletstore.com,nikeoutletstores.com,nikepioneer.com,nikeplus.com,nikeplus.org,nikepress.com,nikeprice.com,nikeproduct.com,nikepromax.com,nikeresponsibility.com,nikereuseashoe.com,nikerunclub.cn,nikerunclub.com.cn,nikerunner.com,nikerunning.com.cn,nikerunningshoes.com,nikesb.com,nikesbdunks.net,nikeseason.com,nikeselling.com,nikesellorder.com,nikeshoemarket.com,nikeshoes-store.com,nikeshoes21.com,nikeshoes4u.com,nikeshoescity.com,nikeshoesgroup.com,nikeshoesinc.com,nikeshoesmarket.com,nikeshoesretro.com,nikeshoeswon.com,nikeshoponline.com,nikeshoxsale.com,nikesku.com,nikesnowboarding.com,nikesoccercleats.com,nikesportswear.com,nikestares.com,nikestore.cn,nikestore.com,nikestore.com.au,nikestyles.com,nikeswim.com,niketaiwan.net,niketracking.com,niketradeweb.com,niketrainer.com,niketrainers.com,niketraining.com,nikeusa.com,nikewear.com,nikey.com,nikezoom.com,nke6.com,outletnike.com,runnike.com,runningnike.com,sale-nikeshoes.com,static-nike.com,swoo.sh,swoosh.com,swoosh.tv,thedailysnkr.com,verygoodnike.com,womensnikeshox.com,xn--74q035i.xn--hxt814e
-adidas|Adidas|||adidas.com,adidas-archive.org,adidas-group.ca,adidas-group.com,adidas.ae,adidas.at,adidas.be,adidas.bh,adidas.ca,adidas.ch,adidas.cl,adidas.cn,adidas.co,adidas.co.id,adidas.co.in,adidas.co.kr,adidas.co.nz,adidas.co.th,adidas.co.uk,adidas.co.za,adidas.com.ar,adidas.com.au,adidas.com.br,adidas.com.cn,adidas.com.co,adidas.com.eg,adidas.com.hk,adidas.com.my,adidas.com.pe,adidas.com.ph,adidas.com.qa,adidas.com.sa,adidas.com.sg,adidas.com.tr,adidas.com.tw,adidas.com.vn,adidas.cz,adidas.de,adidas.dk,adidas.es,adidas.fi,adidas.fr,adidas.gr,adidas.hu,adidas.ie,adidas.in,adidas.it,adidas.jp,adidas.mx,adidas.nl,adidas.no,adidas.pe,adidas.pl,adidas.pt,adidas.ru,adidas.se,adidas.sk,adidasadmin.com,adidasarchive.org,adidasbadminton.com,adidasboxing.com,adidascdn.com,adidasgymnastics.com,adidashockey.com,adidasmotorsport.com,adidassailing.com,adidasspecialtysports.at,adidasspecialtysports.be,adidasspecialtysports.cn,adidasspecialtysports.co.uk,adidasspecialtysports.cz,adidasspecialtysports.de,adidasspecialtysports.dk,adidasspecialtysports.es,adidasspecialtysports.fi,adidasspecialtysports.fr,adidasspecialtysports.ie,adidasspecialtysports.it,adidasspecialtysports.nl,adidasspecialtysports.pl,adidasspecialtysports.ru,adidasspecialtysports.se,adidasspecialtysports.sk,adidastabletennis.com,adidasusnews.com,miadidas.com,micoach.com,miteam.com,shopadidas.ca,shopadidas.com
-sephora|Sephora|||sephora.com
-zalando|Zalando|||zalando.com
-aws|AWS|||amazonaws.com,a2z.org.cn,acmvalidations.com,acmvalidationsaws.com,aesworkshops.com,amazonaws-china.com,amazonaws.biz,amazonaws.cn,amazonaws.co.uk,amazonaws.com.cn,amazonaws.info,amazonaws.net,amazonaws.org,amazonaws.tv,amazoncognito.com,amazonses.com,amazonwebservices.cn,amazonwebservices.com,amazonwebservices.com.cn,amazonworkdocs.cn,amazonworkdocs.com,amazonworkdocs.com.cn,amplifyapp.com,amplifyframework.com,amzndns-cn.biz,amzndns-cn.cn,amzndns-cn.com,amzndns-cn.net,amzndns.co.uk,amzndns.com,amzndns.net,amzndns.org,asfiovnxocqpcry.com.cn,aws-border.cn,aws-icp-domain-manager.cn,aws-iot-hackathon.com,aws.a2z.com,aws.com,aws.dev,awsapprunner.com,awsapps.cn,awsapps.com,awsapps.com.cn,awsautopilot.com,awsautoscaling.com,awsbraket.com,awscommandlineinterface.com,awsedstart.com,awseducate.com,awseducate.net,awseducate.org,awsglobalaccelerator.com,awsloft-johannesburg.com,awsloft-stockholm.com,awssecworkshops.com,awsstatic.cn,awsstatic.com,awsthinkbox.com,awstrack.me,awswaf.com,cdkworkshop.com,cloudfront-cn.net,cloudfront-test.cn,cloudfront.cn,cloudfront.com,containersonaws.com,elasticbeanstalk.com,nwcdcloud.cn,nwcdcloud.com.cn,nwcddns.cn,nwcdinfosec.cn,route53.cn,sagemaker.com.cn,thinkboxsoftware.com
-cnn|CNN|||cnn.com,cnn.io,cnn.it,cnnarabic.com,cnnlabs.com,cnnmoney.ch,cnnmoney.com,cnnmoneystream.com,cnnpolitics.com
-nytimes|The New York Times|||nytimes.com,nyt.com,nyt.net,nytchina.com,nytcn.me,nytco.com,nyti.ms,nytstyle.com,timestalks.com
-theguardian|The Guardian|||theguardian.com,dev-guardianapis.com,dev-theguardian.com,gu-web.net,guardianapis.com,guardianapps.co.uk,guim.co.uk,guimcode.co.uk,theguardiandns.com
-reuters|Reuters|||reuters.com,reut.rs,reuters.tv,reutersmedia.net
-forbes|Forbes|||forbes.com,forbesimg.com
-washingtonpost|The Washington Post|||washingtonpost.com
-wsj|The Wall Street Journal|||wsj.com,careerjournal.com,collegejournal.com,getwsj.com,opinionjournal.com,realestatejournal.com,startupjournal.com,wsj.jobs,wsj.net,wsjmediakit.com,wsjplus.com,wsjshop.com,wsjwine.com
-economist|The Economist|||economist.com,economistgroup.com,economistgroupcareers.com,eiu.com
-time|TIME|||time.com
-aljazeera|Al Jazeera|||aljazeera.com,ajplus.net,aljazeera.net,palestineremix.com,sarajevopodopsadom.com,srebrenica360.com,syhacked.com
-dw|DW|||dw.com,deutschewelle.h-cdn.com
-france24|France 24|||france24.com
-axios|Axios|||axios.com
-politico|Politico|||politico.com
-huffpost|HuffPost|||huffpost.com,huffingtonpost.ca,huffingtonpost.co.uk,huffingtonpost.co.za,huffingtonpost.com,huffingtonpost.com.au,huffingtonpost.com.mx,huffingtonpost.de,huffingtonpost.es,huffingtonpost.fr,huffingtonpost.gr,huffingtonpost.in,huffingtonpost.it,huffingtonpost.jp,huffingtonpost.kr,huffpostarabi.com,huffpostbrasil.com,huffpostmaghreb.com
-buzzfeed|BuzzFeed|||buzzfeed.com
-vice|Vice|||vice.com
-wired|Wired|||wired.com
-verge|The Verge|||theverge.com
-techcrunch|TechCrunch|||techcrunch.com
-engadget|Engadget|||engadget.com
-gizmodo|Gizmodo|||gizmodo.com
-cnet|CNET|||cnet.com,cnet.co.kr,cnet.de,cnetfrance.fr,download.com
-bbc|BBC|||bbc.com,bbc.co.uk,bbc-reporting-api.app,bbc.in,bbc.mp-pxcdn.com,bbc.net.uk,bbcfmt.s.llnwi.net,bbci.co.uk,bbcmedia.co.uk,bbcpersian.com,bbcverticals.com,bidi.net.uk
-bloomberg|Bloomberg|||bloomberg.com,bbgevent.com,bbhub.io,bbthat.com,bgov.com,bloomberg.cn,bloomberg.co.jp,bloomberg.co.kr,bloomberg.com.br,bloomberg.fm,bloomberg.tv,bloombergapps.com,bloombergarcade.com,bloombergbeta.com,bloombergbna.com,bloombergbreakaway.com,bloombergbriefs.com,bloombergchina.com,bloombergenvironment.com,bloombergforeducation.com,bloomberggovernment.com,bloombergindices.com,bloombergindustry.com,bloomberglabs.com,bloomberglaw.com,bloomberglive.com,bloomberglp.com,bloombergmedia.com,bloombergnext.com,bloombergpolarlake.com,bloombergprep.com,bloombergquint.com,bloombergradio.com,bloombergsef.com,bloombergspace.com,bloombergstatus.com,bloombergsurvey.com,bloombergtax.com,bloombergtax1.com,bloombergtaxtech.com,bloombergtradingchallenge.com,bloombergtv.mn,bloombergvault.com,bloombergview.com,blpcareers.com,blpevents.com,blpprofessional.com,bmia.org,bnef.com,businessweek.com,businessweekmag.com,bwbx.io,citylab.com,gotraffic.net,londonmithraeum.com,neweconomyforum.com,newenergyfinance.com,quicktake.video,techatbloomberg.com,tictoc.video
-codepen|CodePen|||codepen.io
-replit|Replit|||replit.com
-vercel|Vercel|||vercel.com,ai-sdk.dev,err.sh,hyper.is,nextjs.org,now.sh,skills.sh,static.fun,title.sh,turborepo.org,vercel-dns.com,vercel-status.com,vercel.blog,vercel.dev,vercel.events,vercel.live,vercel.pub,vercel.sh,vercel.store,zeit-world.co.uk,zeit-world.com,zeit-world.net,zeit-world.org,zeit.co,zeit.sh,zeitworld.com
-netlify|Netlify|||netlify.com
-heroku|Heroku|||heroku.com
-digitalocean|DigitalOcean|||digitalocean.com,digitalocean-ui.com,digitaloceanspaces.com,do.co,nginxconfig.io,ondigitalocean.com
-linode|Linode|||linode.com
-vultr|Vultr|||vultr.com
-cloudflare|Cloudflare|||cloudflare.com,argotunnel.com,browser.run,cf-china.info,cf-ipfs.com,cf-ns.com,cf-ns.net,cf-ns.site,cf-ns.tech,cfargotunnel.com,cfdata.org,cfl.re,cftest5.cn,cftest6.cn,cftest7.com,cftest8.com,cloudflare-cn.com,cloudflare-dns.com,cloudflare-ech.com,cloudflare-esni.com,cloudflare-gateway.com,cloudflare-ipfs.com,cloudflare-quic.com,cloudflare-terms-of-service-abuse.com,cloudflare.app,cloudflare.dev,cloudflare.net,cloudflare.pay,cloudflare.tv,cloudflareaccess.com,cloudflareanycast.net,cloudflareapps.com,cloudflarebolt.com,cloudflarebrowser.com,cloudflarechallenge.com,cloudflarechina.cn,cloudflareclient.com,cloudflarecn.net,cloudflarecp.com,cloudflareglobal.net,cloudflareinsights-cn.com,cloudflareinsights.com,cloudflareok.com,cloudflarepartners.com,cloudflareperf.com,cloudflareportal.com,cloudflarepreview.com,cloudflareprod.com,cloudflareregistrar.com,cloudflareresearch.com,cloudflareresolve.com,cloudflaressl.com,cloudflarestaging.com,cloudflarestatus.com,cloudflarestorage.com,cloudflarestoragegw.com,cloudflarestream.com,cloudflaresupport.com,cloudflaretest.com,cloudflarewarp.com,cloudflareworkers.com,encryptedsni.com,every1dns.net,foundationdns.com,foundationdns.net,foundationdns.org,imagedelivery.net,isbgpsafeyet.com,one.one.one,pacloudflare.com,r2.dev,trycloudflare.com,videodelivery.net,warp.plus
-npm|npm|||npmjs.com
-docker|Docker|||docker.com,compose-spec.io,docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com,docker.io,dockerstatic.com
-kubernetes|Kubernetes|||kubernetes.io,k8s.io
-raspberrypi|Raspberry Pi|||raspberrypi.com
-arduino|Arduino|||arduino.cc
-ycombinator|Hacker News|||news.ycombinator.com,startupschool.org,ycombinator.com
-producthunt|Product Hunt|||producthunt.com
-devdotto|DEV|||dev.to
-hashnode|Hashnode|||hashnode.com
-jsfiddle|JSFiddle|||jsfiddle.net
-binance|Binance|||binance.com,binance.cc,binance.charity,binance.cloud,binance.co,binance.info,binance.me,binance.net,binance.org,binance.us,binance.vision,binanceapi.com,binancecnt.com,binanceru.net,binancezh.be,binancezh.biz,binancezh.cc,binancezh.co,binancezh.com,binancezh.info,binancezh.ink,binancezh.kim,binancezh.link,binancezh.live,binancezh.mobi,binancezh.net,binancezh.pro,binancezh.sh,binancezh.top,bmwweb.solutions,bnappweb.black,bnbchain.org,bnbstatic.com,bntrace.com,bsappapi.cc,bsappapi.com,bscdnweb.com,nftstatic.com,saasexch.cc,saasexch.co,saasexch.com,saasexch.info,saasexch.io,zftksc.cdn-settings.appsflyersdk.com,zftksc.launches.appsflyersdk.com
-coinbase|Coinbase|||coinbase.com
-kraken|Kraken|||kraken.com,kraken.onl
-okx|OKX|||okx.com,okex.com,oklink.com,okx-dns.com,okx-dns1.com,okx-dns2.com,okx.ac,okx.cab,okx.com.cdn.cloudflare.net,xlayer.tech
-bybit|Bybit|||bybit.com,byabcde.com,byapis.com,byapps.net,bybdc6.com,bybit-global.com,bybit.ada.support,bybit.biz,bybit.cloud,bybitglobal.com,bycbe.com,bycsi.com,byd3c3.com,bymj.io,bytick.com
-bitstamp|Bitstamp|||bitstamp.net
-metamask|MetaMask|||metamask.io
-trustwallet|Trust Wallet|||trustwallet.com
-ledger|Ledger|||ledger.com
-trezor|Trezor|||trezor.io
-uniswap|Uniswap|||uniswap.org
-coingecko|CoinGecko|||coingecko.com
-coinmarketcap|CoinMarketCap|||coinmarketcap.com
-tradingview|TradingView|||tradingview.com
-wise|Wise|||wise.com,transferwise.com
-revolut|Revolut|||revolut.com
-stripe|Stripe|||stripe.com,link.com,stripe-terminal-local-reader.net,stripe.dev,stripe.events,stripe.global,stripe.network,stripecdn.com
-square|Square|||squareup.com
-cashapp|Cash App|||cash.app
-venmo|Venmo|||venmo.com
-coursera|Coursera|||coursera.org,coursera-for-business.org,coursera.community,coursera.help
-udemy|Udemy|||udemy.com,udemycdn.com
-duolingo|Duolingo|||duolingo.com,duolingo.cn
-khanacademy|Khan Academy|||khanacademy.org,kastatic.org
-edx|edX|||edx.org,edx-cdn.org
-skillshare|Skillshare|||skillshare.com
-masterclass|MasterClass|||masterclass.com
-ted|TED|||ted.com,tedcdn.com
-imdb|IMDb|||imdb.com,boxofficemojo.com,imdb.to,media-imdb.com
-medium|Medium|||medium.com,medium.systems
-quora|Quora|||quora.com,quoracdn.net,poe.com,poecdn.net,qr.ae,www.quora.com.cdn.cloudflare.net
-fandom|Fandom|||fandom.com,cortexrpg.com,cursecdn.com,dndbeyond.com,fanatical.com,fandom.zendesk.com,futhead.com,gamepedia.com,muthead.com,wikia.com,wikia.nocookie.net,wikia.org
-dribbble|Dribbble|||dribbble.com,drbl.in
-behance|Behance|||behance.net
-speedtest|Speedtest|||speedtest.net,cdnst.net,cellmaps.com,ekahau.cloud,ekahau.com,ookla-speedtest-central.hgconair.hgc.com.hk,ookla.com,ooklaserver.net,pingtest.net,speedtest.app,speedtest.cc,speedtest.co,speedtest.ee,speedtest.in,speedtest.me,speedtest.ng,speedtest.tv,speedtestcustom.com,webtest.net,www.speedtest.net.cdn.cloudflare.net
-letterboxd|Letterboxd|||letterboxd.com
-trakt|Trakt|||trakt.tv
-goodreads|Goodreads|||goodreads.com,gr-assets.com
-wattpad|Wattpad|||wattpad.com
-internetarchive|Internet Archive|||archive.org
-openstreetmap|OpenStreetMap|||openstreetmap.org,openmaps.org,openstreetmap.com,openstreetmap.net,openstreetmaps.org,osm.org,osmfoundation.org,stateofthemap.com,stateofthemap.org
-meetup|Meetup|||meetup.com
-eventbrite|Eventbrite|||eventbrite.com
-yelp|Yelp|||yelp.com
-zillow|Zillow|||zillow.com
-indeed|Indeed|||indeed.com
-glassdoor|Glassdoor|||glassdoor.com
-fiverr|Fiverr|||fiverr.com
-upwork|Upwork|||upwork.com
-deepl|DeepL|||deepl.com
-xhamster|xHamster|||xhamster.com,xhcdn.com,cdn13.com
-nodeseek|NodeSeek|||nodeseek.com`
+// 代表域名为空取第一个后缀，图标为空取 id。原表 gzip+base64 紧凑存，信息不变，
+// 解码后 sha256 见 site_ledger_test.go 金标准；改分类先解码改明文再重新压缩。
+const siteServiceTableGz = `H4sIAAAAAAACA4W92ZbktrEufJ9P0fd/Za2e1JIuNVnysSXruNuy974DSSQTnSTB5pBDLT78HyMQyCr5rFqVjPgAgpgRAAKBW1yX
+tfLb/8T1Ez637cbIYx37B6IfK//Qxth2/hwaH9lhCX2bvVR+P8Q6xlPg99p2PC6P9fBwCcvxWYBAO5/JLpPGw5LJp0RWLpM5hKrN
+5DGTMZO3RNbOkPkbdX6vzvGpoyFtnJFbLFdPljuulgtNwXUFN1ju82i5U/G9U/GF3llueLLcciy4wm1tC+5kuXPxvafiC08Xw/WP
+birZtWSfCrZqSvZYsrFky5BtyQFbl56bkvV1yfqSbUt2Lti2jFVbRqNdCvZ4KtmhZMt3P/clW8b5VGZsV5XsuWTL3OjLaPRlJPtr
+yZbvDmVuDKFgYxnn0ZVsmbFjmXVjGauxjNVYRuNLGfJUZs5cus5lnOcyc5ayFJayFJYyn9cy5LWMlW0JJphcrZvsocnJNRXO1K5D
+ztpDDqzNfk1dM/XM1DFToUzPEnIIphcJXzKZ4xByuKb+me7G9C6nnMwu51KXo9PlwLocHVNVTTU1/VSfu4E+R93U4T6nwtRdU29N
+nTX1dcgd6pDTZqqsqa6mqppqOuYQxpwPpuKaWmpq6JTzd8r5YOrsnD9squ6coz7nOMw58XPMSTZ13NTvJaOmIpu+3dTnc3rNNysM
+eSEOdiQ+uOHg58VCrevDUAzubSzHMeGHgi992568vXs3v3gKzWxf7WMVOj+v4xgnidMCI/1u8MuhC9ftN3lumyDkZzh0V39dEo2i
+CbgTzSKLcrOQ8jLSByepTyE6JZthXiBvXltnwd68hL3k8e0L2LsXsPcvYF+9gH14Afv6BeybF7BvLRaGM0Bxstji62PVxbbISaVn
+76b6iHm2W0Csq4/bJ35sG/NYLZmqm4Hy9vNyHi5ELZlivxgqlNk+v9qFs9/n4pKQpLYyN59r/n44LfG0fQqnT/CA7xPPHonECGTu
+THSobovXBCEdz36CRD3j8evkuVki185+nTVEIEPtOuzj0qf2wX5tPsYxhdm4sSdmivH85PadW4f66OdHN47zobvBF5uT8QBtA13+
+1Pn/+f58cg1Cz9whcnuInRuDieseWnqYLTBFKaaUOL+WGbtf7QuN8d08xqkV2q/7shDaLlauw8w5G5S/v87Cwtf392Xn10Qmf5eM
+XghdbMQWrEopmEXKFVy5Jl7mBbrBGl1359D7uP1Bv9tGHL1FlAaBwc3L5B0X5fl4xfoKjy/ujSJf3NtMvsvk+0x+yCHvIQqtdrIF
+8jZDKC4QUUGdG/w8ZyeYjjWGjUPjezc0GcEkcnbsGhe6Wx+x499+NPS2GRd6s+m14Tb93p/9sFBrqyesc7cpdt32g6G3zbjQp45V
+7N11++X7f7z61WEvDRyFzA5Kcuvwhzj50A5QOAxMoT1C0Q00vtXw1FeaMNfpfd+NEF8/RZSxIIjl6JfjBAiH/vbD+8cQ8StQcac4
++vRRmDvSo9UoPNaPhxiXcQqcUMaf6AHVCx8gedGDORBb6HGiB0gN+JgiP2Z6zOTm6lqLCznoNrEGJX4OTmnIYz9BDObs7OfRDckD
+D7UwpVM6oU9CcFRbjWWrkWiLDwl3tE4wKGcG5KzMjEfDzK1hQI4GJsCAgKWloXcOOurF53zkfmp0TS7+0EEVNbVhH3rXQrIvboLi
+7H0TnDY4qS6cMqBKvHHz8XF+7LrhEvR79PrkO5JvUlYOcWq4oRsOKhcxF8VR1lhb1yV+iinaUBYhfXs5z67TgoJPVvFq6Xg4hJrr
+G8RSCmvyTXWTCrcb3eT6uA7L2K3z9rty/x+0lMKJPIM8FLZP+AMDHDwW6TeBxBpOTxxx8UnD5m7s/HX7HX8gPHigMz3xPSJmP50h
+jjNxMETQh06xCdvf8GfbkMbX6HkJpwA95ClAB3kK1D+eaPTYTWtfdX77Jz+2jXlOMFCPl3kXm9vs/fYPfmwb8/zBUJ+2v+EPfBAe
+3BP7M3TE+APfgQf3XWEe/G37kR6YTQxoHj0wuyee+i3iyent6+VYQ41cp9u8rE2QofxlGFcw/sQFxNgXXGDq5Kp6b0MGXp+DvwjW
+nOk9P1c3E7fKVZpdQN6etPeqXN9OoVEaxTFKVgWj13KDDh46O6DnRaUQXsNpPHRi2uE0odPmIrmTugHhqTuFmlbkILQBCK+/PUJc
+lmmdC1dO5guIyXP8itKVT1SbyiS51sdcTrgclhnI1czAlDQzi30Hk5yYJ2dKHcvRcNVkuePJctCRKfekVJPi3SS/0FiEgom8Uinc
+NlHH9GXoVpUaEhUTlXIMetxEQcsclsn6G1LGDAkbUy6MyXVM4U3J35TiMqcUzVoSMDjdlT5IjKlfE2SAzjnLBYxNfrD1yK0deDMA
+VmXD1vCCju2CHN0w+A46aJB1/HOHKbpmmcJoXaYVxsZqgtrVGdgPMN7UfrKpCP5zrOznikFKIRhuB0qZ6/4MPzbG5fM6BJkkWQCl
+wcU1ziYYsqOBbjzMBbaEwbYcGPNC3cOAMSxzUf/vHVIlv3dIFb5wSFW3QFPlLdBUfQu09QMumr3k8iKaKnKBji+lp7eFfcd4yKB2
+hqwjgdPmXR/PwYdhhrGtqEbU+cEgbSVXcsBu10+hqMk6zsvA4eOI6wvT2d+sLxpAquGrq+nRdJB5nOfuca4fY79MTW09TOHs6ltN
+MpwJDIb8MPm6SMsMfoOfoEnMsai1OAX3BY/zDJ0aCLZWcw3t4i658NV+jod1tu/DxObk72oQDECncEvLogKe3V17ucSpa/YitzQg
+UT3iADTELrbQU81zXCTiS43Nnp/Gi29amO8uHHOQYodHnGwi+mgHNnLh6Akp2LGyeUyQEjqiId3EhRKy3Pv+wr3TAbodmBfwXO1w
+BVdI2KnkONlt3JuUS8JVyI5De4L/3LQFXqDzmvY6UVK+c9VsPVhal6a6tXbzAcRgERGhEnaGfANSBnSDAWerbroZlwZmdNAMQGY9
+HGHiI/Wb3aDDWW4UFeHDANNsG+7cxBWkDehxpdMXeIwLdY9j5242xHkd/YTfmf24+L6Sum0cL5K+HuvaDcVFaqrQiG8XeJGrI/Sm
+rQdxfZyVpc4VsHZy41HE8ucwJijNCYdW5uMDhNRgKdCXUIQYw1WigQkwoxWvU3HSQk3CF+OQu+3RBW2kqSHimoQRzpCd9xaIEww1
+VCo6AtK0wHrBOmBGKakTi6wYUI14sTFIXYHRr+aZy5/6oNnVy66YAZUDOfpFZ222SCfBGRkoxpKBOZCDaNTI88A7Fe5ptTZ1Uiqh
+4LrK0XMV8dcRO2EYnpe4cgDgRmsucaigpE4+oRfXLTLQxx6mvTdxCHOA+tmlwXSJp1ssCg5ExfyyFcMvbqmPDB98RrSr2R3Xbt1+
+wZ9tQ5pbKhCBy+rNm7dvP/ACDkjYXfJygAK/QYK60Afp2rGnyUFE6AUjzS6BythK0PomfQg81bUQ5AReIDX0/POSJGf1vs70dHWq
+9MRmnzK1Y3qW7g6ZWvsGZDD+iWndkL21MLRoaRAfczah9DYsPcw3PDTPKTvABCK/AVXC0qkLRj7VQmIm34e1z/wKrdfNOWLSrSMJ
+85K0pAGsmZwTB/Uih2sW7JBdCuacyHXm8D7HMPTQOfgnXeY9oqBBK9P9LZVynEIbUEZUYHTZcfJtmGFUTgDUcKShYwABM02qLpeL
+zYUdyBG9337H31d/4ER+IyQpW2yb6x3MEQnljxbuD+xs+HBOA5R5VTwML2C4GPYcn5+HXvO39/ljNpjaciB+R8vj2rBhcW0iRXM3
+elfH+rT9Ls9tE4SLageZtcTlvP2Oz1ef/qAVDiB5iYPcOJw4Dce12n6XJ3hjiuN6TJLEeBynRLMXWxMRavUtdt43fl1mmZFrqJQo
+pqHN4QoUF/zkcDEI5gqn23MAI8obU/P2nz/4uW1Xk+fX835ahSJ0L2Odshp15XE0ooq8uw7X6/af3/7zHwwSaPYGRH4HUUwEEZCB
++HzH6zq+IW2gf/pGtIEESevgx6Z2PUdyahYN0vjCSbewJkN30HViPqGeEZYN6xkhojtB4NenL528f2KZQnYH0WfaWJE3W5l9CWuL
+TyDJw1sSIHfQFJ+eYCjfvldi2xSTVWhiLD0/Xq/XxNjOrI8HLrBdHLrbAXrQ7R9A/AWJbVOMPBxc7asYT9tflNg2xXgwqbTJHioB
+5opLL/kTVxrQkOg9/rbtg8zpT4F7GAf1FGb0IDUcQHAZZFGyijDXgPqLdbZaYZCp1tA1RBLFYx6Mw3HwHBb6bKDmLp9nog/fFPGB
+Gi+TH2rrz2HeX71HKSRBRfQpgsWZYBdBiGjdpOsE4BZgLrlMIJ0IMC8LSdY15IFGrAqYYqG7sByj0FAjZR0UaRkDDx1MDuFrTFC0
+gFhglsgMiBp17AK38iMMyyCAtswczyrFn3xYILKyO1hPcdWUJwbfSONlSh2nI7YjFiOGQAIwzGuXCF9lx2co9Tcgisk4cJsilCqh
+MNpJPhL1eS5o9lHH0CkDfevcVLJ1yDRGWmn0c4soEeLWPFVhGvkhOv3210RtW0K5+jRDCQiHqn0OxvVlf4gdZDIkf196BFcPmfX/
+cm/8nHy86OFPXLFiFRGFTLQszDwK99BisYRWe7jQzjBPmYQWASL0xSv9fbpd00htJBYiWJ8scHAYV8NL3E3OgeRQ8I0zTDjcDAcS
+W7Cu0b4H8cIJikxjMwYVDL4AArusOGSXI0wm76C8ynyP0Z65YnUo/dRDyTd37iDuHYG6C+UYoAcL/Z1XVA8JVDsTpp1+Bp46P4io
+lMDTOq8l0sU23MXsLqA712JqmlGY5scS+lKyMJH2y12aF3cKYx1mXB90XZlycpOUli+F8e7jS1nGZYSHIjm+4CyzlI3V1Km+rM9D
+yeJsRfo64ufl1tHmLXLGa9Es7MezpxMuAhp/3fNqGO96FhheoebuXwJLDKRwU9V4u+nh4ivzKiYBxPLivR2IUShDJf0TXeUDWrRI
+sF98cM28t851j3wD8wSYEDno9WVSgrNiGE9GyqFxrkfavYOxyGG9kpC9XxovUcRAR1kn0Q9U4SnRMGkUEnz06xCWm/XLi98gsEYZ
+TQQPQxFkdOtytADO1Emn4rJMzSBKE5dl0cQjxdg5qMYB7V/tLtC/zzDOb/9G4jsgFOFpTOIwFdYpM1QQDrtehXhzjwSMEnrmh95N
+odaZLl6mviMxUARKp95xB4XiaXT7pIQi+PKWOcoQ4wQVAmIlCO7WJEeBofxRHRGVVYr3sABp9Rvi8UCLPTJXPIAE1OvCHYkC5P/L
+Gp4eeZU5TrcHqDPzaRHpmAJ2uI+XPk+iP8VPP9pEw8A8ugbPLclCSxSvuMGSVraXKyZhnbGu8VIU+N3RTuLU4P4sPWl/FqmstjE1
+Wsbq1LbWheaoYTriTGCOMJPDVTBFULahwTu0lUdJOvuAIB7bRkPa41LIOSxm7V+ikUjIotAOhj3nGIXDUjBz4kivIHGDvySaFu4T
+t0AjS2+9HBmqiSk+Zo8W2d5PohQnAK3rtq4vw5jdreSTmg/Ip1CFsAqDKDPDNBR3LZ78gDUjr4Lhvp53C/SIWVkBJ31NWHDOhw+a
+8jVBRcmmwY0egTAJ0L+ehE+qgsymnppZ7WeYQ/0Py3qZrwpPVdDySUXLALpeQrt10EK23xMF83ylubMNg3bSQGISMvJIed/FtTl0
+MGPn+Xx621mm8oapnWWOluksEwumDJDVZgv+NJX88FTy66ngaY+7BKp4B/j6Duivd8Do74HbHbDeA2cb78a+39gYFt820qVFZ8Mc
+bPKPNmmhsYz9YJGFvM6UWZvdMERmpsjoIkfKGjDY0ixKo8i10daA0QYw2VTM9p3FvrNcDFOUss1qbTi7eXAjzqC2j0psm2K8Kl+n
+VT/E+SXo81y3feQHvEAEdfBCQj+jZAvz1VEZaudCQ9cvFK7QCI2DwSyjaZhxQnubF98TtFuOMPNs5u2TPGHQZEr2CpjGGOJ3oDMY
+tr8T8VdcGlJMVp20rwSxQXeJuM/r9q9fv/7qsan3IGPjijkGLmBXYBzGkAjsA96+lvDlY27JNHkVutz77YYTdInDbj7dRr99pF/I
+V3xSetJEf/s1UdtWLpcfqpIn+WCoHI53pN+M6lTT9okfqP6FhGaX3/7+199+4myisxQkB89a9m3dNfsuDLpmN+C5FPKCOsH7yi9O
+XQSa6hLIHHnWL+gHKGwU4YgY3JllUeRgTBrT2wfcBWrml3is+wjhAKfvsu5/8t3f0nofssiMOEkAgVlyDWGYiENQw3GgL38edz3M
+QmITh+1XJVALlUkQH+rgul3VrTAq3rbv5bltFTxI9iKCvTEty327kzu5uP0Nfz+5jjTXkObJC1KaO29gHOQR16GgRBuG2PW4i59j
+71mWQ6A6ZrpxK09CkEhKuEDzR1BsAGasK6eKAbGDZpAmoweYQdPuWo5U2/lUCXBXIn3r8yU0eqJQvWf6XDMBXzrlxBEHsUiMSoHZ
+x6R7MZwbOLwaVusFccWLWQM2YyT3lO8cveuWI+oUZSx0zs2GpRMNfRE6VSqdGBEyupKZfW34UKOmcQZ4SptYmNGdsL4Sc76KA4jh
+2Ae78HBq547X1E5QWecV5LFaJLjTFOe52JDuoMQgWbxphSUA4lRUBQHke2wftMHHXCebfT20yirCDANKpJ8jrhIuMvvlQsTaE+NS
+Jb09GvugFTjORtnWgMShw+xTJYVWdhni4tO2L1Srca/BQ3Chiac3ctDl7LBa8SzoKbRPrsUgnnBZg+vd7hwq6P3+oF/UHlVdAuiF
+YOo49ePj5E7rIoun50o7+nNaC9d3hOj9rnJNjNv39AsNF5/0rdZV288Od3yAUm1b6CpQzbaj7zPPM7wJJr3czLdPSL/6yAz0tdmJ
+vNbdWh0jDHbbD4natoTylF85PV2Bu4mFlx0WkgvbP+Dx3V835nhWzLS+mV0esFK1o5SsC0YkBs5OxXivIqLy0x4XWE5+36B2WmyP
+X1JIRZC4k0ObBdhMEzqHBeamU7jq3i3UkDuv8d27t++/hfGvZdlGlRZLHAR148RRB6HhLoEvyeHiilKFkF9WqLFp2Z9BoGCgCvuq
+qcfDN/WH5q3/1i2HD49Pr988uidoYYfGBIffAtlfDnzN2HJYkxrmnEXyoLDd2mBJ04M5aNfbBn35ccLuAVt5wh8yLB0+zSszirvO
+yPL0Bt0wr2GYlyC48rgV5WkNFVcAStdGXmUSJ6FCcoER7WrXwJhp3unrse6C1o+MmUrDoNHuZeC+bqHWOEyxNVX7i6/wy49V2r5t
+vB9n70/bj0B8RGLbFOPxShg8wUWtdYqn7eeJtsGQ5o1JzFLkwqjTw10fms8RCsrftl8zCWN6YritwxjS+Sv09NvvmcRdZGUwbMNR
+Dzh21z31xlj4YVCtK8TBO3x7XiboFH7l5ytouPhhYtD9uLZ4ZAf3rbZfmH6F23ukWZKcsPc6HuSXKsKujqgmtf3AD+hNoqpN7ep1
+ggq6/cAPcCKCC4fItI0rLvNRKO1BmOP9qR0OFduv2GchRVW5xy4JMgOB5/0IrzEVO5PV/gUQv1YArVv8BcbWAuy/LEuJoEi+fw4j
+QofRXvBNvVcBT+vYRdeU4NO+fymipCH1LNC7r3Pe8FMBFyQP53WI20f8ATl/ZW3ene9QXxXV/rafiPw7ktuWcez7DMcrLSNMQCCj
+tn8mCtdbhOYKcHSTq0EmgrL6QelHqnrJCSvftA6Q3ds/+YFHMJDoZa4IAkIHbehwWFFvcPtI/KsfEwApAYhFIwgMlQHD4bZ9lCc4
+MyUTS6pyD4ShGnx1s864min8npW/VFd5aNY6991dOHgYB8ybYxEyvg5zCaNDqH5l7U5Znpoyo63BsNTJC3t0qhOkSGx8ARziRCu/
+9yCUWxOnAk36sks0qdjNcR0a6kK2j0j+QCRkYcI5kCEt+lkXGneW0KAkQr94nLUR7XSijuHALfsS+pGUn/lsjPdPINf8yA/qb1Vx
+oXlKejUOU+FACOInSkFEsTYELhe6fgRxSgiUqJjkpl9Xouy260DaO/Tb3/G49AE3fjumHi7zoyP1u3qKeKyFJaxAku3kwGELvyD9
+T6K3zbjIOSfcsIHJ7uBp8s88OWG467x9xw8YhYnArYb56J5cv33kB+Q1EVL3PbrQL1ZzeI64qepVJRKAcsOEICNeiZfcKbr3/pv5
+m9O7x96Nb2ll9XjRmsZj7H4dG2zBX1Y/hPWLjN1zm3SriL7082dkmu5xZoW0bmidHKqAycXbkiKvxOiL1HXRq3vcmpEl/9rJGtbh
+XfX1l7fju7sotqxkfsaVHAe90ZWT3Z0lup+/YNi4mwcFEw6qRzCz+IILfN1jNdcYipMFFQZ9DZ+4Sp4hAJOe2zqYOk9R1ZGJubxe
+RVngYER8/LJ0rUycJGNww0KacgZwpEIMV+UyPHe4LnCMunqaXS54cgSX4xjytXv+pcH59Tk6vYAtZ6kZMPF2RUVBFZa0ZUNg2sQj
+Lq/jExtF4ni4r5yP33z45oOpgyh4yQbrXR2993k/jEP/4qcOdwhkqtadueCwJs1JGfL69DiOx9CjmocbeBdy50HG236Cn1c/Y7w3
+5FMKtg3P3A5B5ojrMMGMkpd5eXC1nnekW86av9vvQH8UGrX3kktS4laelmMzbzWu5jjcaMVgcWHAYcY47q5VvG7/wZ9tu+rhTCRQ
+yE8avX6aoY8TtaI4PfGBf6J61JAiPdKMwYgL1QsqbY/njnE+nN+UhTNML8yuRYkel8FQZ2qvhy1ZGUjhhBae01pXHz/rGk+ccE+F
+lsh4H2SIZ1SDGook4Q5y7y/HW/IoSeenX/mJMyok3n14rW5M9okWr0iqb55JE1kkUgGreJ1jNRDNhxoN2SdavkQ9jj0zgGCRPwQU
+37g+ducdDDQdlPI/+QGyDxGcS1U6LZywFp3rdOjD4Jk+rtA11jErr0toHWWlPAUg/akqfS8Mh4krETDpIAjQy6SmGfY5fiC3mthM
+8Z65UnfpplOcfQ5MIuoSVSeqSxQdoMzMelIGZpdKJQzKQKjDpNQxYbjnx1QO8pT89VelWGWMSNYqI3I8Jio5z+nL0I8KlWO4zkqd
+B6Fo/c8e82bY5MmlyLuL5vFuCnGh2rn9EyjpxRLIvRgeiFl9PHS+TYvU0EvCCCc9KPrXAbR4F6SmZYEuzy8gNiGFXrYqk1vVhSfo
+HPQcrzrsvNt++g7nCE6XC46+T82WWdvi3eivNn7uQsp4yZ2DPgTfNff8m2/fv7vHngHv74Gv7oHKNXIw4+29kzmJZNCzBSYYkN7e
+AyEYRDeQK//ZX2Cy1NCaY4YA2RsoxIsuAAudj89VnatP2i1JZ49Lpou1AyEQxN2pvmuBkEAH7W9xnQnnGDoUMWSJZKjx3F83q7os
+Gt5AmTkOIE3JTJ1pNH6Y52zkMN3mQKfHGxflLCE0dZCq4kFiwiIggGjxY4/r4qIo4C5DK5PExNRo+SLU6fAu7qrhCkOqIg1u8tMh
+4Bp6kwR13F81IM/FIZ3FVe7k/VgicuoKoRXPZA3oBdM03APPvbAc693eDU9GgxAawd0RPmfMZnin5SksyLi4+t8oG5vQRvWLZjzw
+1Bud4xPsBBVDl7XxsNI0wdBO8jO7m+0mYG6LnkhLDMfJmJDwpPAmpDltkhgoVqVJBcQXzgyxglrhoLF/EcRV5MKhl+0J5W2ac2uA
+tgQzb6wbaQJ8B0GvfwioRT15We7N7DvRPYrzUqmkd1gXOnM7K4fzJ5lTtbhSnBsMdw3xUFavYxFAGBo8ohNct0TRaUFxNR7WbgmS
+xB71Z4dnohfDk4f238wGmSEDQHokfYAC4dORBiCFbFTNOxxU+TyzhbmW3l2DimplDbI8FLxlWd5L/Nt7/28513roC+QoBZMsagqA
+dbCQdP8Up88Rnotg8L45oCzrpYgsUMWYbJ5ltJnCYSE9zGdOHg+9DS5bC8tOpGQ4aLStC5pdgjClFVgXqAZn6dUsPGFow3PvuCnV
+xMvzF7iyvhxl3AV58SXs6tcXYFaMUvVQ60RzKdSNgGcyFncwDQ+6hWGZz/NT7Kvg57dpQvM+nbAjUXdUUyxqyQeJtB8/xrFmrY0H
+yKDPWBPTC+en9vJWSTPyTgvavYQhzunR13iYYxcW3T6AalWH5banAx6i1CUY0ycYRd7KIpd30xFGENoIxIQfV6xnaQlMF+VmPiyU
+joWawf3P8LeFA6q9e+xY786XfsYVyz9xQ5W1DqrIuIJ0JRPfy4svXD4folBaYZkizRPo3p+1DQi7QYWUS+wO2RQTHlrV9in0O8u8
+t0zeMHxYcKcywHQChIa8/QsoiCFq2Wxxw0F7fFN+3PehXayzpIYRM2jAhNudfffWMjADZlYfRr45h7lGLncN12Ze+z6oyUc9RLDj
+o43bP/ixbcybU48guO/WKkDHvmz/kue2CcJfroI+CcNdItJjqv243O3kiR97AGjV8XVHp1Cg5EWKF04keZzvGWfeT4rt9vM/fsbd
+JBEp4YlbJftuhU4SRKB6naCilwa/0E8x3ySAFlkSb9eBWjoQw8tnO7J9SMYLeVmTqd2RbSL9Qo9X30On0fGGEPIVsbw3jksy2x/0
+u23EYX6ogLs7xhsbrtt+if8jVMJ4DtMHBGSr9hY7ma3DhAHGyiGA3F7rRu5wol3YaVI1zCKoHR3rB7Gw2z4mCjc7hNYTNH0FktdR
+z8ZdOiOaJzaJnnWHdroSRZs7iQNxt9MDxwRM8eY6f8+r7jAV9CFQN9DNYWAzVA9Hd1MTLEymj/eRthU8yP7dWMuhfKiATbXOuU9L
+6UPVVcgzqcYZp5W3xFl12oTWaAkm3odoVvwU0iP5ymdhDSBo7d3u6QZC/fa/9LttxPHOFlJ82MKaRmU4yomiHWsd0+7Od5nctoyn
+JTAQzVYZADKL+x2XJGi8hJOmesJ5Bn3n2UjV9QTFiLsJoY46rYGJxHDRvf4jiA59RGtAeYEHhLeA6/IXFfWxgxtsw4BCPYUp2nny
+HDxUbJPlJzLYkYq5Q6GL9aONJxgmSX9at5puFCjLrLLLM9yO7nIqGPtdED9uTvW2SRxg8zPxAJFVo147GOBhjGjc9r0S26aYWPda
+jo8UsQfF79fWEE+9bBNjLxI9prFG84vcC2INB4ljCNftI5GvfhrIWi477NGF6wq01LB9R79QQ/BJ+IC9NZT39psS26YYyz3KkKrb
+69fYVudQ0+k6OYW3HyOaoEl7SDD3CmLz0d1WmCrb8CrSWpnZyg+2CDWohCOWkE1zQ0ssRjpuTjLTxFkmOdLx1+k2eVTqkMnw1EOy
+4t5MkK4g9/gqqvmGgFmC3TKeMkoyFcKMugsIkUm2PXRhRN0ooy7RhonOb4nCHcSeLLS4NCHH40ZoNAJGOahvokgWpuo24zo5VJ7B
+QNgxYBcKY75oqJxuqx7b4nWgeHiCQneknloCPMumFEPV71YYsFGm6dNSPzlVMKW7yAoMASc6ejRYxoSEwNel528yyxHu1rbVlgYl
+vcQ+3tMUXghpuHnA88VBaxFabcKQUgTXoqbJ8s0+myi7cynrpVsyXflM10dD00KpZUHitex6KtgnZ1kyJFfwo/lmY77ZGH/QuDO9
+ZvoQDG1iEUyYQ2fomGn73cmEOZs4oHas0O+aMv8aOV6o/AvZCSIFWYxQXndbqNwUu9XFO3lcS4iYfB6eIS944upyh9rvMbTEFvvK
+qQhDqzbWS7QqtEx0fLZ3qvIIY2jR/eDo2fjruyZxMEDtcVAqgHl9xj/zQ8shYxobBLZ0UqlVHle4LkddYFH0Yjm7+DFbhxZmQ3Po
+dJ4gKFoitXznl7mNHqYTL8BjOIE0t1qHHlX4p5us4FkX6K5QgbWAyLhdMphB2LRCR+ZwT3EqvvhCjuEEGub2afVaYOr9XvB+bmvL
+XlApgjU9IBrg9y1aGxpc780s9CDLh7l/uWPfNXl0KDshrYgZzaK/AXUpgZDRPf/M3KMURAEOzxD+BMq01Jk7tC8Ksb4l80ho2Hk6
+rN2b12/kEBcEjrLNfCTDAxlE8agJN9ETCftVqYP6IjLBdL4scWY1M3HGQhZgK+//NcqzJfaHK0y9oR7LasN12O/7ZX7/df3u8m31
+5gstED8H8cVbhKKfoe8PsxpX26Xd0O3XROEsR2jaQ+GLiLaf+cEcz4aUHnBf77HtHnDYlouL9g56g1ua1sEHpyjyuLyGCpa4Xp9D
+VBeUeoXkOeOdBzfKCmFrVEjadN6NPT1Ts+MLkkiGQetsdYd2cHP48w3l5rw9Lp9q7marCPLJf6dnSeR9FDpkFyk8mjQCxwIM7jcF
+EKrOuDy0QpeAszX0aB3kTVLfhHJoki4nMeJI1jOEbj3N8xIHva/DZe8UiYfPK47jwtBmntAoW5FG3h3f9YrEEQ8pMT0vNDCURbYb
+2LT5b2rhnPnHOT4ohRqzTO9NcRlEjlMO2bikkKh3y+RdYe5m7Mi3j/QLsnani4hE7es0zSM2LSAzewgq1jAf+tay/VywZFqSuz3a
+HslOaAwVGrgqOSGEs63MsSr47gkmD9v/4g9Sj6hWhUQbeeeOQLIpRKRupYtffiaA+68dtKURlS5+lOe2CSJiONH3DcA1zRILf1j/
+XHhoqsdlgVZRz17rG/sijSfDk+nJxNi5uWCqdiRsYUVfsNqNeCrWQlmD0aIH6On7Z0ARVmmplDE8id1ZIHULwhcmJQQz9VKQJMSD
+zGPzDAYOmHc7w6CeJM86oSC+p8IQz7sWmspabT+H5Rd4MCc9J9PYPTBp2oG44VHfh/wOK88ZQMhn3Rx7gN5mctBH/Bc/xlBCDZIJ
+7tuSoU5SnGcvgxrSZFa8ado6R2n7Ox8BIV49A7mX8EGE2dfDXq17ProuoMLabL1K/lNnzOFA/IXCIQgtuZxw8Qw7PlStrU+v/qEs
+KdZmZxVFYEZ8xePX2vbNN9x8gkwZZGjGjC5eRoVVqGwQ0TPORPHID4izyQv1BaQmdnAgOuXvpYN8zKmRB+L62HCJlnF9AcJFtALw
+WIPvMFw9u4NYZc0gResrXKyd6MIhqdsWaDIB8NyJVOQyPA9hHLHQ0yreqhYtF3/d01kusVw5Hw56mH2HVu/p/MH270QljA1AZJal
+IeNIXJ84ohASmwqxg7JsWai4kIF9eoHXT/R1PLxThsUalQV0wP0oFhAUJ7PzynxZ8RyXciIPKItTcRzeEx9vrk3OZJJ1EtfefLs/
+0IAttG3IeOb3EEAQ2f5Cv9tGHC82NbHy23f0u23EsaXN19CLLrGTbHwbv+b2gHrETkeJCmS/uRMG3tw733Nb3p9dJ+uP4gJiDWpu
+7dFUpxQ0u9CAtpe+9pkztikmuhsT8I2sw1oiFENC8vYz8XVtaW8Z06EzIpmm36UlZLQYcbsPtKnJLqOQ6dtpZGdu6TPjJ98aznY6
+gqiC2/23VAQg5hhwuxxNaM7pvCI5fHbDatjTmmmU43WxjIFkYInYqAVPnM4ek4IDo7zzaRI0m4zT0S1zKqAwACV8MqyJJ51ASxk+
+L7E2HkGCtgy0z8XwNaspNGdTHVD0wGHwOYJL4ZUrQheXstCuDWZAslPNVTq3Deyv43TtZesFKjruXNXSvWlnChMEmNbIlnRdD7Ou
+JdT1OF+TPT/UuRmbA58cMy1O6p3PdV0RvTQK4ox280hXiO3WTXqXROw6nGBDTmoBMkTmsF7CZgOulymgKSK1zg9ZlG5bQjoVNErL
+hzhIJ+4HPMaCslnOqYPtQw7BMvFgmcHQ0MMZJgZDA75HMb8OcrY4hV8/FJ8Sejkz+Vng0XhJCoStfbPlJTLRAcBbcNBGBpkAmtL9
+MdAJZhspeFEOGnN8xuD1fz1Z9o7JDWnWeCH6LlzC6H6s0jikuJj9mx4aExnn3+f6kbEhTGe9pohRXTnNXHYR++REo0FdJvlYT7Yv
+jljSa+5Piwr8QMZ9/frN69eJTYZegCEri7Lrh7EvImDyPfYgtK4yGTOKZxGkoTjKCEm659JWqNri2wRSHVY1bWi8MAvHWYroZp/9
+sPr9iPYH0XQyjEI8Kc/rUW/p1ouj0xyfa5gdfy0bWC3PL2cc08ED8NA+3r5+80HElaG62Sq0QJJ1b5TvTWxX0Sa4jV7NgCpNB6nN
+27JVhTviPk1IDKiGPHhNBtf9Iq3JKJUw2YbOWk9sVejdh6+SvVhWqcyiOsgXuFDL7ZmO6maVKfj60Ij2lHwhLyabjw7yHRbsjiA/
+jhG39MGhwgGIA0u6BelkRhHvB3NdE+Rmp2cBUwXMBkv7Ob9qVDEkJXLyhz4wq6ESGQZt5Ezai8hobkH9SoURB59VpyiXVJljdZ3Z
+gDrPMq+hkQ0ms9iwaVhHYAx7NKzratWDwaWqeJCs//rD+7fffvV4jo8m4ysysbHQnRxy4aOYLtY1JvLVuSdRqKnicphc79MJDZyv
+oCIzJq8Kuu/LkxMQPkDsVl3VMzQ6jP48JzW2Jspz6Vo6qnGjrMP+R42F0dbonBS16MSnnD+BNMskHAJPxuc/X5ZUgpUYtU2Z75q6
+LA3eedXQEwzjigSd9M+TG9lYjRPvct1juvt1h7OS4j1aVH0Fi/jykn++1uZFh7IFGYcyqC+dnC+igPpmEOsSMFLuRQ6TWq13X4LU
+gWdQcH4AciXqXakyJJpih48c9A3cSRpoHkMraCuKVPh1oqhB6hF/qF7D3JEKxRKXIynzsVXt+YgepR6UleCZIx0mbdH6wb6mMMm4
+evGKOKMK3zO3iyMFOckLyfk+rdBPYTg9HnFb+6avzG7Ay+6J1IykvmEVg5EwSyO7NbinvWSjNetlTOsnOB3Uvvp8mHFm+IzDrLDN
+/u7myKI/uOdxNC4gv5Y8DQwztthk3EfY+TbU+7Si9UIXYPz9F+d1GE+tBS6+Ogd/MRAtOzHpm5XMH2SO+zge0GnIrRyOFrjBJCeT
+HO63yGnRcexgnkm/RIvxfCJxbvygKBPpKO2Dc2On5uLIaa+GL0OSfWgipqEKk0engKdW5xwAg0awboZ9duifzJSQfe3tkthyfixj
+uEOFQFwQ335SYtsU48RDhXTbd/QLaZ5FNtstaO06bp/4geZNkFD1FSDVMjo0+8bdtl/pwTm39YnZ0QbFOm4/4PNfI5lAIYS/HiY6
+Yb59pwTEQUgRI6YIEsQUaUNnkpO/sYlhXrZP8oTYMSUmIlwPhdvdtp8ThcYihJb1/qk5j7jgPzV//P4brfgTIgv3yc7iDteIOu8O
+2z+U2DbF5BYGkJCG7Xd+bBvzaPyKqWSHbQHRC7LdbZ+AoPPK0sudRJpCW5+I0SWNi0uDur5YMo3foZ2f7deffv6ODIW1Dg+x0pPP
+sxKJ637wdI0iaMdISFVFxZ4UzZ+HZYea/Pjh7S9KoLl5Y02udsPZbT/QL5QlPrn2HlgBi66rQXWmQ7HllJxlE4leNLYZYYTH2SaW
+yU9McrFkXPQNpwPKRqftY6JQ31BoUyAYEpfJKw4pwVyv1q47u2b7VZ5o3oIoWqnlqyu27/ih92iIhQeYXO0N4N4+yfWNkQqN8KFk
+qUctkf6eR/OMFmp8wfq5ZEvPh6lgQ/n9sBQs3UGZ2bEr2Ll9cHjJJ8cRqcOKGyqDZdK9Hy4+Dea2j71reBJgMTEyZm8F2X8e95PH
+u4KWtPLDDqgS76ehhOydsBJN55WqXaK6B1MAKe8xvUVBJOYpvyoFkLnKF9xkORwJMtdfLTe0llvSe43P1FlJnzxj+eaylHJLr4SU
+nqBXszziMveDKVKmupSIIeXGmKjJN0rOKe1z+sys0aGiPuNZSlsSvLiEozsaiDYOeZF+eIbYK2ISitJJCSWbsAzXx0iTrOGOt6Ex
+Nr8AWF+Q2wga/VfGDzVK+jYVwQ13sZCbhg0wzCNpqAz3gP2kqbAvQCmwAjNefVoONSAue7nppvt+eqZJXFe8bu2Guq8XlyogXWE4
+WKa4rkcUoDOXKtkshvaFY33SFgVdmxf5YiJz0w/blhYUuga63ZWoBC2Rnp2uX8Z6b1otn4gAGb3oYyEGevGtu8z5y7Tu6LMRYJyF
+oSKWy8rabQOj28mGxqX6AlIP+2/QBMb+v/j47+5+/e/uB//f3UH4etn9FPgAwJAo6tcyA/1aYpJ36HOEgu5FKOhehAopMOhUhEph
+4q3dc/6esCnoxN97oQmqBe5CxJZv+XW2bLoAmbFyNnl8LLpxuhOKxMzB0ByjxMtlUrHRK6wfUS1oOqP8xNKJjt+zp2NH84hWBeZk
+vwzXLGc5aDgH33pbKvP8FhPwcpGJqP7spdVDW82DwuXQiyn7iPdWoPXv+y06dDnEKK0vszy/kex4ARa/eP3eS0Hi8TO/3LncIGbX
+ldpiIlFvAxU2YBZ12/z3ZDYKad5+eyNXXJtTuO/RFU31aCN09THAtINW4EuNqiavMw+WW844IcIjTRUXMU6b4kAc736nGMCwpOvP
+ULkr5568nvVu1A+QcarWW7rvCpCuyytsmaMak1mIR2agrBMDVfXJu3TBJ44cKUZ0Q1GHqgaTLlPjOsFywMX55Alis+g1s4mhtTFl
++MYlYTAmQtNyMp85P0woAOFeuIYLdBva0KmlZLk1YHKjd7LUlv3GDk/3hrP/9tt0Lh3zP6pKBa2E2jJ6Bomdojv4eHoGUc7eg5Aq
+gXzzwmcsmOPji3oCg0CN2xI5VajutNB6ZoJu0Oj2UpUMI5FPAMcxsXSRVeXoWm8obA0N6SWko/KNxK6J683J5VeoQh/zuW/9mlDQ
+4TLBh8VRCtAD4kwTXrmjoOB1j9IX6r+TxTdxv+H0/xBkM1CAVdXlmX/KNB7IPeu6FyN4H8A5X35MoAjsGVCT/IlJn0cGE0yMPaOO
+fFa9Z3aJ5XdWQ5+d0VqkknT8CRTEuWSdPI8P2idIieN8Vkm8HVjIs0/kk76LYv5k6DXTOTwyhJ/o4ynT/WLoW6bHY6Znzg3s2+kJ
+Qy89D/LdIHiQ7wUJE60A4LMTvhd3uhFT6Y6fmuVIJEeNxCgRHsWzRmiViJzF/21Irz59VvLtV6kEPnyTSJepZi5orQmuOaMm4UyS
+6/Ac0leGFW8kNu+tdVHsbiUzmcF80dZ7U1CVa3NUko48MX7wB71slQCY3oYva66atbOk5ib0ptbLZOmkakR8pUaxiZMlUKLJxlfi
+6JQTalfOGusC0uBK7CWv1C/dgyneBoP+8A4i6/wvfYsdXgqZXZ4Fb2Os1iWQgeHQOMXe0tRLW0tcjBd9VJMpA5IGx2DonDPNC5lI
+m77ibIpeV4OJ7vzCS4jMGgviwzPkBU85AgZN+WcwLX8DSbn4Jfeksral7fO+11VeAzvgJYxuUvUrgVAJA1VtMjalnWJk2y5WrsP5
+4mjbYVkpjk533IjzvssZeIwmN3Wxm2gzKNgxwQ4JQD8fsrPHU5pvM48rP6jO0uFW2jU75LiRuR8zgH2OuR52uSV3YV5scrtYy2Vp
+ypEqIMwBYNhJZ+3RrXetofFir2TnhCG1t0JM2l9IYbMpOB2slBsKTl9P7J0HTQWzRR6pvEj0LReAqTemysQBT1OaYTZdOKmM0fe/
+gzSM0Z3wBPhgANOSx2wmBjnWPBksk1M3ov2j+mZuh0L0y5dEJtuezC25IzG3NxB7jLiXm4zWMDQWzJs3bwp+NCNT5nPsEqa5b0wz
+GHZahTtG43SMORN0i2YouORYRBq5r78u+Tm/qncIEHfxjSm8XCVRT6yoIyB3TjBWNpJpWm5kOtW0CeGxJ6WbubPDOeXB6nJFOLsT
+nvDwxzU8mYicobXmd8/BL4NcjIc8a4ckZ2m4IHUmYd1nCq9a0nViv6JoO6/QZew927pMKjGki7jkC+EPLkxm0ot3n1EnqAFzl5hP
+1oRlwWOu4SZb5xaYwwl7afa49tj6sYM+uu4gJ3OZwEIiGu9Whyd0I07u2ET2sxvlUsUjzBBRVEFdEb+kOIVMTVNI9DJXuM89XUDk
+ucX1gpsmrI0Q8A/7lZN5JuJzIjIUcGJccnNmZbw0jC7mIIDWjdMSrr5igobZpDqkL+rHuwAlcVEdGemK87Sfr4I5eyv5cen5q6/X
+RZV/+tDFg9fjnjLBB6GaKR4sqBuXRvonOKlR4H6oTrf6G1asZeLP8zk+xlOR5GWGwV9rpzaPrunCRaXxRkYXZtpUw1vMleZlJ+XQ
+14T31Ejw1BEu3gwfnCsv4SC0j1PMHYNh2OBP5tD5y5vXOJH4EiMTqKhHtnlYPwH1JE6i/hTHoKkkRlWPsPtHE/RxslOje5hvRCgx
+NHQ7+psmk2OGxrOYPY9jJ0cUvTPLEXifoL5Dlx2q5RBZtNBrLdMShjP08FAsbVgGZ26JtzSVDnNTeq0I5LossVpZ0ILZB/aEJz1c
+WYw2aF6IdhZIMUPXK1lnH7osW8fRMPiar9Tbp4ncxeP0QnMAL8UqjipcijK8XC6Nr4MIysDlF4WWO0mzwxX11rs1nbR855dvP1Sf
+33/rjuOXhL4/f3n/9VdtyX/dJ/7r4/mrb98fLX97+81BT2oeq/fu8jq//uX9G9d/c818/PL+w9sc3HKabt++GRK/Vsv7b785Df0h
+Qdf5y/u3b3rLf3j91WD5b7/6NvO3wxu3fPUNd8LXqyb/FipPxyh2I8or3fa7u/1O9tKZlwVKsgSxF4hqyB3GZwwKiLaxGHoe1vPX
+7FvDAbpjlkgyTUdMM0OKiR5aabQUmfVQknUXu24/69wVud53TmUsy6e1TQVotbGX9NJVTDjg6ZUMYqCnBHEZUjFIkJrs719Ay1AT
+TKuaz9CXwi3aQXZVPrgyCErNM5TXTVGJAYsNV8cXWTudmkdSRZiPb2XlFG353ApaVNjpns69KeR8HuI+ww+hC9Cbxj1r4ZBB6HVo
+zLutX1Ji5NRvxAtJ6HbqfdyvsosyoRmRz2rk0A1W14zOSNgIFQCrCd4uJAzqeGR4Gm3ct/ru6HI4MGp16gEpvjk+ZOdzJm9NUMFx
+xEnXySs9ujeW5ECAzK9CKHz7qirB3mMyhpZgCggwNABvX9SDa8JX4alg6Y5T1vErcHvA7B7jbCgxEwWsQrVaq0rYHZ+nOyVi0yeQ
++Zwg9mOs/meWSV9ymP+Liw2+uMjgGVj6BKyR4SeBcsea8KixWbnZv4ihCCNQHJ5HsrnBhCEURXl/ubzC2dCIItcatSXPMdT3fuUE
+U/EpEFSSgSiB0DpDvZSfb1Uf1fBFOO1IF0cbJJkiV34yejCCZSVYPWOaHBa8UPm+XPMcQoATzP67dA5cwKRXnPjFFZ/tQLwY7nIn
+n7AqAFslGTH1j4FcmN16Xaei/pj1ElOB0tmPwms6o5IAXN0alg7tt5XVUk5nRLmzSWFdVDRRpPM3Re4M5tIYRmSTwiZVIBNnQUzQ
+cVxCH57Kljy6uwrGh5juqhhI8k9FWlFeLDshmB5AWKr2/Aw0MSMwlOFP8aCHbzKEm9cW+jIVKxyCTqj238JMo1s7V6Rt8o0v6+/k
+DygmdyW26LRakLmOsegb5DhAgeBpEZsqQUzECLnrihJW+ONtfQvhKZiidguS6y5MU9LiTgnFw0FX+pPDXYMyp9wVMdpFCZrOZX0V
+xEQ0Hc8XHjWcaW/ZdtV0fXQanmkKmDmY1Rhu1pANbuo53WrMFGqnJvHUhCnbScLN6c2Uc2jIseilir0WgSY3F3XCDDbDc+gFbzn1
+Gcv5djf48G7vM+CuFbZ0DJ60F3NI3GsPBZfeUPbOg8lQ4nNcib0LnBYIkAvGo66cK1d2hfn+T1WgzWHaXL3r+Hsb96Hoggc5RJE4
+6jdNQqx5rhLJr8UKp7b2i8+6zWe95kvd2ku9mjbi7Muu0N5D5r37RnY1dMaNwJrF3Ga4q4Pjfo5SLkasHsdR1i/H29hlgnMPKYoO
+Erj8sb+qpRPu0gqBnKECgTElXTM7z52ZIc4XkDr4/lzymVhUOEJG7hsQQ8UAHMIA1Sa8DOVAMiZGDHL2JsvEktWyQ4V6Qnzywg99
+3C9xlf6ceA6ayeRJFjYqGrXRg5xjm3gcXyJQqDuDdngwy7xDY5wooR+90wsBLpdLkX+Gh0wALmU2Tv+r4cvbb7+uw/UdbUGg2/7u
+WpbsHwmY+9FTusCr2KrBp2xi7vwy37af8GfbkGYldFwtw0vv5Im3iBGlJtkNR7mKZ1MUROVfodOtbsLm268YMOOMInILpgtTNVR4
+aAIfdGQCCNEqr/Bczdl3tOrQu6Q3yX5Qb1qoLlHZdUnUk1KVS1R6t3aZSq/Ux0SloHF5QyP3WE+GCY1lOsvYd072neHJMKjJnZiz
+N8xTjh3re1hutVwVC67wWT1Zri58+rrgvOXaxXLHU8ENBVd873S0XF+E0t8sNwTLjUVqxyIuYxHmWIQyFSlC1W/DnS23FPFcLpZb
+i6+fc/pS7jUpRk3KC9R2Z+qQ0nJIX2kzlWJ8TOUWUnghhRJSbqEmPFNdilmXXLsUSpdS2KfwUJGfqSHVxyHlEi3bMTkm5zEFPaXI
+TOkjcwp6TsmklaTEcEvt17l20PPJbUJs72GHWoTQCW/f81POVlWZe0j08FDljcada2Pjtu/oFzoHfOohG7JK85M86XhNujF3mcLo
+mnPA+2M/GRrPfiWOfK54L/e/+HLuVe/mRmJvrDEhj9d28iWQt8Oy/f1GdvmQ5osoY5zQetf2IxA/IrFtislJrrUi01PyxFNcRMk9
+lqTMFuP2Y6LwNkuh2SYPyEVuWrZ/y3PbBOHxZd8j8XDhWapaRewEQ6g4XpfeHRI5Ht3Uu/qmgDkxcKHAd2wXZPvED8jMbCeEydC3
+b8Tg87xU6237Hp6vvl9vZO+ZIC7sKj1rp6XtiE0jBzL2cu/M0tpohToWnTqZrWng1olGVfqiqB3K18lATiyQJDrhKG6WaMW5JfEE
+l1dpBVjQpGsrfLLTlFLpMjk8mLTfs9BQlbVfePv++vXdmjE7FGt8dxhUbDeghQVZpLd+dFPX3QP3Xrqlsb5YTUdsXBe+cXrpaee6
+iAxuzNUFcrcBK2g799ZTaLyoyQhA6w9k/wwEhny+RVzt1TcFxDbH01cKH3OL12+jCfwCTdnMlsgZzBuTgpAOuMzFBVqTh6dctf01
+0yCukVEM6A+fTM2o46VS8Y30b3HxHPtkvFJo8iy+ugeM7Z6iW8zKM8w7/pklM52JnZOzJNlZpn4oMyNz5VswE0gM6g7OpW+7Cp1A
+YxgwYUahNmF4jtHTriLq76foc+ztjDGheJspWtIncJYqTO0GOBVCW7wNlSYXqHKAJyZWne1Bl0Y2cNw57affbMeUOKjw+WIiW7MY
+eBITFZimMh9HV4dDqE9omtPD7KRJ9ognsgl/CPOxiBLqvHThy4omz1SlagloOcBGbB1o0Z8uDsrvXjyuKvglmsqFN7i4xb5bIrKn
+un9W0XcXiNr270CDF9J8SDbOSx23H/iB97QjIRrsSFobooxoY7cq2rtw8m7769/o8j+kWUcECRDj+bnIc+VnJXjVyvPIT0gjP5Xv
+5DnIM6ag6ph9k11yJUFiT2SXSBC4lARZXUmNJ5DjMZP5tSWjIMhr4lI6qKLdMp2jAXTMtG8z3U6ZPpoww5Dp0yXTIAImGkaUTJvv
+5nT0JvZAm2+NS6YnE7fJpGV2hjZxXkw4i4nbqv6f+KnpbyRdmgdecM0HEKzpCWI1PyV8zRvNl6PyEscg4WheBQknSNo+y/e0tLWo
+O3HXvOwl3pqfmpdkE4EIycRBAtQM1lqimawZrJn7RQLWDJ4kgprJmsGaubNkwCwJ1gylDq49uX1DchzTojTUZUR3b4SXO0aQwgk8
+UdSLSy8wQNjbb/iD916c0ox7j8ye1BUV6l26QLfy4TMElV5g1a/Mrjek87XRtDayT+7EItesw2kuIdY2S9figBiSXxuQpJ6R+RW6
+sx6xHE/v5lt6AS8GEVJ0kjMPfVZmIl5KjbbkckBobp4SoQrjbUz+VTMupwhvdlkiJUCudWmSWyB08Fl2+gwR3zdxH6gkkWtiWPhE
+IVnxPPk3cpiwmcv09Tl1VEJYVL2IUgRQllaZP0yZpkVyZSDMK188AIwoCTE9W9ol5rEO8hweNBK48pBouiUCaJj70lN5vCuRKZR1
+mFpnfpIGznX55s17T8Drr759n7749l0iXQMjZo4YJPu44j2jR28xmxPMzvd8yknBJt0yJX4OOb3lgQ5CLqLySvUwU9WQab9Mq7cs
+6kSyyf3hOfSSN70PooRJ7LkH+ZaIEiOjQ4iFJ/OSCAdEZ1JlKNNaB2GiXsPKjUDnaUWTIIZvyzX8cOjWtHBJENmyVw5vcs0MdQCa
+DOLKEvKdWnhE7kBmim72wg0A1Uw7M3KkjJjcrl/Cig/l60d17l/AbRfPL/j+jDe83AxcHEklKLc/c8CBWV8ydxFafVc5k7QWLQGZ
+qKGtedfFNn8e+qwDikCZ5tJsp5CDQdvFmeF+Kwd6vI1+wnJISEg1NxSVMzRlfHVvyNDJ61DXaCAN2tPN+MlGSYlfDFk0O2Tze6ec
+lJNJFmkmDJnMX6fpQfIW1mtwvPJU8s882BBs2Xfr4Ka2U01GhPhwxWDo/HKpRYDIkDuRdGychr5B7WflkHk4/FMsv4x3pnifK1vS
+80iM1sh8IzFzwdRJmW9Y3vap8OYIU+dQ5b0fhle8ZxaqQ4bWgbuJoWRzvgA0mPgiG8psF6isZmZsm6uy+5C7bpOzp0usCz7fmqnD
+qlG/TyPtvsxvwt6+Kfn3a8nXNkMIySeVEmTbCAEvfX1KZ70SdLHJgjHUTK8Fus56mSABJxO7AdcfYEZb5EWsaz/d9XVyvbJ3JocW
+ZyuZ5MtgmdKJZ0IM3Dr76iXkjnlx4SIHc4iFgfxko0erLxczxMq9Rvf8XAI2CCu5FEnKpZTudhhO/kMyi+mXJGFRBbS0EXkxv/el
+bMZT4ywUQrFFEHnoKap1Qi5nuoIV1RTnQa52w7lzG2OWGy8w1x9U/Mv6yF+///L63VfBSk47lo627/iBJseTtMTkXu545r0AhqR+
+ujs+vUM7bkItSlUJgwm6fsYlKmNdooZExUzRLlpmjB/aOEsMbpwlZjkaBnfREvOUoyAbZ4ZbLVcVbjZyfRFBmqEb7niyHG5rZW70
+BXe03JciZnPJFV9YipjhZlXmzjmeKUOa9NUmxQ23p5jC7SmhUrhtoo4pT0IKJRdCSMWNm1JM4RYTU0Mq2iHlV86BMbmOKZQpfW1O
+/maNs2v6ZDOd+Gc1tSIvS7S+6PqR1gDZLjpy7a0f3GyMdSDI9iwNwMcUs3klAmdolWXQomC13OTSqNQa7h1S47h3SNXsmYOpx8/c
+nv7EofmzzzR/FlSqFvcOqZY8c5j+xCH82cfDn+VKqi/3DuOfOaT6cu8w/9nHU20iA4yLh77alvya7fP0wXSOfaij3u/bh6TVhkNs
+7tssh0oUfjzGyW0f5bltgvBtQ2RYJW7/K89tE4T3Ny/QSf/7YzLM5yRSaMpHNNhc3Z9B+m3M5lQJpXdQLOD9EmvcCpz3eeElfwam
+g4ZLxrQ4tGxcTkIvPfChksTSwZDEZYtoyC1qIa6OaNE7WnNchUEyGN2zncXhJfBlrzZumH62SP4cyW8biD2OXTjc1Ji4sKVJZzTz
+1QxkNYvzLbEUQOZKv5wxxKZMVS55LHxR5s2HEM/DNdZfxnpK24ZYkJXIq8yFetw3EXWV9+n+M3GJyx5vXsV7cgY1NpYMRKUac5nZ
+hN8FLyw08jcDs4SWjiMYWp3WxRg2F2CuXe4wL3OFhz+SB9xvxetZQVqjtcqDGjwDN4+3EU9LZle1lGFZyq7MUo5dZrYOgJabOrxw
+LaaEdPGw7D/Ho4PUzdU6tYUDTTmPsesVnX1914oucz4HbRgx4IbHEPUyKjLohof8UBHjMl/YrupD3Zw0SFnGjGtzmCJaauY6YhA2
+1T4Y6J5j40ELy7u5y4BZLo5vlXcwj8aLfUiQvdSNrNUMlpE5FQByeBZJbNWQfDL3jBcKfPWOjkuiCX89oMyXNXKSi7va62HYfvgN
+rZPWYkQbn3gmaSBLj/Bwk6t0o2gYks4n0KIQfzS0cUA9fOmHARojzDRlGN8NN7RdNG+fjv7Vb/7y6n8gm199ImjbxJHzQU6Z45Mm
+Gbcl94nIkJlbJKJCAU2mwzOfXafgMGv543gP9orTKDdQBH5WZtuMk1p63yuQLktE8N5ju6J9aN6DvfefgVF7k3alOZSSZEyaWROw
+dDc7mJSjKcHtn/LcNkHkRO264FaEYtBvC8kHHNCYLO7kQ9b+hR/bxrysmCMpRjV2F1xcH1qQ0MaI1o0hd/6doFe/x5n1V6wnfm/+
+LJ677tVHOn/x6v/QpaZ4yBFc1SyY99NnxrPxr9ZbqPWL+o98Gt+6Qo0iyxxL8Q71PutoIQyDzJMiQXun82fKELVaDnxaWQE6NXKg
+LzIl3+EaaOyD5MRPidu25CL3vghnbJoUUGG9J6xcDaFWbp/++utPWO/EktfOdZ/RdhxII991r/6PkCBkKMzdFcec+tPkwCrJmDnY
+v/g+yP2x0Ho/430FscE7CxpVDZ58NXk8l6U7QfMNxx2+hHHXXLYf/42qTBep8esy10c0fAJN6rhXy9S8Dvr2/fYXIl4BBZVLQE7P
+NUSQlOgXknGVW+F30hvE7Xcltk0x8nBcDweqg78AIRVPMd6oWdGec66F7hlC7ek5+PSCz/4FCKebL6AwfbpDQYq/Q0BKv0NACr9D
+2mcITNvukeUegWncHXLicJCmjjqlBhFzDkKh3rXHiRdkdtX69HTwvtm+B+IvSGybYuQBRbXtD/zZNlWP36EKdbP9m35R42BSz35q
+PbWUP4ii7pRAru94mRQuHx63T0D+wCR4Sji3uYGXx7eflIDWJqRcmPjUQ2XefpYnXplIlIxn8MYPv/30iUY03X9kAvOKSCgxfMoy
+PpRNEy9DF1kVZFdV9fb99z9gXlSqm1ZLdQJqj9eiTHSTEBoaR81qdIfSw0c/7serTmERwO/xi4d+eZwfu264BNGFq0MOVo+jCYu3
+LevgAiyZMQPxbFZTkkEC3lVdjGh6t92+TxTEXGkJoMVbflQjT+61rKrlKIYlKr1Bzbw3WIaULAoe8rL4CK7HZOBgg8Ljz8okmTQj
+U62XMCcM7zK7Q4Z7AIaCk0tnxDMc/OHuC1liSJAfzgGksmTPJTmgIQkSUPUkZHKhuy1feAMPz+g0x4Jr2iRJaJKdDHK5A/TqnIyM
+JZ/PLSYoXS+aEOhL3dS5011YePKlRL6s4T5B2QZSgmZ/uAOSveMM5bMCGcunYxKmZrUs8OYZgr3CHcjGgsrbW7LrGa0VJvacbhTN
+EF7ewUgxHgNLjSNxeJjRz3M261L1ciVmNWg+iKrUxfvTM0Dtd1WX6kqSdABJVK90jXLjCNugiUMDlTAsx8l5uaR3gFGWZIdbvrgX
+MRjU2xsfnOGkQ8nVpwWLmC89xhxzS9nwoc+AeRJ72KGUOXoQ9+H5ux9IKYwQiCQImTB7XkDGpAeKmEhovw6Ts+0PfsBAQIQok+zx
+vj2ci/ppwiVy2nZE3R2sk59lrypeaPX8FDrowJDiqdhhhUlJWDpUJ3hY1gkmydC18r0x9I10b7KwpopJJOjeV6HpNhYmuUCVwzal
+9LhWSsJHlcItj4cnH+jmXtq6x264AHrLYuEZFmP8xPue/ISg8Zne3cELuDix/SZPmOUwxcKOn+Jp3X7hBwg6RLAkFlrcNY01TA+3
+H5n5BzEgnRk3sQObgf0anmHUamUSQ7fu4CH3K9lvpet5oTreBbmD+T5Uku3v/Ng25rleQBObtj/oF2oFPuW+FZzzQv/jtx8yibeu
+KMN1Z4LGgEsX0simeME7bkESeKgPsvLFtnAP+zBKnw70YCmahBNF16MzSbdr14e7D9SHdDltfegeJ/SNk/avaJ5O5IdMfi3vIP2N
+mf1j9HXByCBaUQ2kHZiF5iHcY9bSiYFzijOGLf4eg4leP+/jQU8h7x3eUn3ni4QUw2JLMWxeySB2dDfLLtavsbBtwIGOA9yFk0b6
+DFWxW+4hKfYSLTt5i4tqi4G6oEOyAYe7yNTjnQ9edrrzpfdKPC/g4saJDMvFexkoLkU3sJ8O91A+gW/AyadhyqKxuYMgAaiE4aZn
+uDnrXsCxO9/n5jzff9/e0FWg2u1aME7uWQEJ2l6e4XktKINGOz6j6c7DDF3cdF9+uDCXZtRDPd1GNDcozQtnHbc3ukSbdXm0lZbI
+cz9kBQeP0SRVaFIenat2RCNHapwPFcvlH/XHy+5tekvNDGTAOwe+pMIGTMnDKf1uGPsN/zf8ZbM7uwY3u6btR37g+aRarQ6iylac
+PRkOwP6bnfQiAKo2H5x79/rwTfX6G//mw/vX31bvP/jXb75+13xo/NvDVx8eIZ4vF6p8JwVrTned8GTVgCW1/S2T25ZxfO30zUyS
+hZtHgKGEwvZPpV/9HlDIyE68WjA1II7G7Tt5bpsgj3W9Q1O+FTR/iOL2Cy5VTLh0SAuGuCVknO2a0FwfY+TjzHc+dqIic1yHBe9p
+QvrVL8jQTU3qJAe9zk1clrj9+NMfdMLr/LjE3dHNRxoWf1EChm4h6bXP8yE0Tee3//PxL0xsm2K0MFexPLd9L0+YuBkJL9F1Jvlc
+T+ax6DIXEyl2tpjpfSLlpkyiSaQVmu4VYPIcUPZV1nHZKFun2wqInVYb4tMRd04NE54Ml5OBTCyY3nA26sSeDHcK1mtXOpKgl1m0
+2mLYMqJQxIYDgS0zS4S5bo/m6x7TISOQ/WFAQ6jqoPIBW0FZiHkaYOxJNjxao0WIGy+UhbWhyaFuhqQYg7fFpvdn52a0HYTvZDpa
+2njiU/WJAwH0sJzQVnUz7PU6VBz/50N3g0Yst2OLJ77/xz/3sEOL2mg6CWYLQuB0gUnuA8g02PY3fkDbJ4KVnZmMQ7eLp+v2j7/9
+B2+sO/G0L568EkmfD9ySBCX0G8u8VebR1fSoXfUgAT7SYkspzFw7B0khOXBX3SqY0HxPv9C8bmpmurq5qtZ1h1tarEdylCNlt6qp
+PwgKr+1FZkjAI55ikkFMEKrx/A1umUgX79WVfrOepSrcmnf1OyH7z7Q0g3ZKuSDgfagb/Qh9hBDYSTBJfUjv8d60+bT9CsSvSOBV
+fIxh/0tXFV1Qnlq2T0jTKj0fBM1OLOyjZadp+zs/QNgnQi9jfKJTufSgyxjxHl0Ifx3CfHHj9i95bpsgZPAQ60zr61OkivQzUVyT
+CE11jfXnangf/f1K3A8UWuEqcaGVAJSUIEJE/4E0xiq56NEoj0ejPB+N8sVlgwrA3PeMzRwmv/zE2S9RrCaAZ4/99pEf28a8GJaV
+CswYCePQi6ChqposE+H1M2ynlF8i0wtMyhRVOK4iyonpE2F1tR0Pq8FE6iM/ICJEyDWWaPMNau72AzxffTdSxuEhZsB2ZA4D5u/4
+i9P3odd8Rxv4k4MsFwJzm0meJwmDVstK63PJWzqGmyHUS96tje9v27/oF2oEPvlAHFKaomaNuOEMw6oSMLYKyTJIYobd6egGh0uF
+EOLfgH71nTDQ92Qnvt1JDydjDfTNdfMNdkFAsVnp5kpbGOjKixJHythMQuYmhi9rpOu86BzL9ivRPxANTS27yDJ3s3366Uda2G7k
+pGC6yjP0TbX99dcf8SA50nKE/soXevfxc5SruBo8pS83ParHHbJrD+2cHtjKkUh3QgIp15/vvqyo0PJ/V1ZrIU7WjIDSyyJG0fKF
+p0JfJtQVvFwuj+mdF/rX3QH1YPrtL/zA6zkH3ViqoS/012mUOQRWCV0Nb4am8rcoivDwjqMlbeUwhCc/NH7mNnXASzf0lKvrfTIT
+8NAbl0s46dXwRA2xRosEPA4whMXcTKGq8HLXH5WAmiYkR26q0MTLruJr7rfv5YkH4I8qOe1A0PYNTlC2j4mCuqI0TydhwBLKd13v
+ZBbsT+7oVhkWlMFRDcZBt09B6B3Qj8e2joMLExKqt0h+81tyBzaVJe4IaQxyfMjsS+JQnshMNIz3hgmDYXrrMrSGYVPLzPABLjnb
+WqWIYEUqMuelytTRkRdoBA0MPInEwUcZ7fRPOIDhL3X0J4zCDhVtsZ+dt58TtW0JlYvWjVWI3cUty+ia7d/yxA1toriFyg0Qory4
+/VX4V98JgHOSpNe4o9sKaL8bCnr7B3C8+/0rDV2Fa7o2nKqEMtmZd7wtgllYIPLa3Ovz7pgKbYzHA95hLwGWCMa4h6DWEToRemAn
+goTe1DwsFcwv6K5mJem2ZmHI2w369+1/8GfbbnIGZfcE3WW8bP/Lj21jXrIUb8SGnGx4h5F53svDbhMNbmw/JwpKT2neZMaJ8rT9
+hR/Q2RDBVkBGHCa3f/EDhplRFb9gxubHbvsRfv9OEzbPlrN216PrscPerr8IsW2KsWb2UfsreL55J3c1Q6/k/Wn7DYiPSOBtzYyh
+h/8f3uuv9or8AAA=`
+
+func siteServiceTableText() string {
+	raw, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(siteServiceTableGz, "\n", ""))
+	if err != nil {
+		panic(err)
+	}
+	r, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		panic(err)
+	}
+	out, err := io.ReadAll(r)
+	if err != nil {
+		panic(err)
+	}
+	return string(out)
+}
 
 var siteServices []siteService
 
@@ -427,7 +468,7 @@ var siteServices []siteService
 var siteSuffixMap map[string]*siteService
 
 func init() {
-	for _, line := range strings.Split(siteServiceTable, "\n") {
+	for _, line := range strings.Split(siteServiceTableText(), "\n") {
 		f := strings.SplitN(line, "|", 5)
 		svc := siteService{id: f[0], name: f[1], domain: f[2], icon: f[3], suffixes: strings.Split(f[4], ",")}
 		if svc.domain == "" {

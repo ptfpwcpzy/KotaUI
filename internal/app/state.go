@@ -66,9 +66,6 @@ func mergeRollbackState(previous, current config.State) config.State {
 	merged.Settings.PingTargets = current.Settings.PingTargets
 	merged.RelayTraffic = current.RelayTraffic
 	merged.TrafficCounters = current.TrafficCounters
-	merged.DailyUsage = current.DailyUsage
-	merged.DailyDate = current.DailyDate
-	merged.DailyAnchor = current.DailyAnchor
 	usage := make(map[string]config.Client, len(current.Clients))
 	for _, client := range current.Clients {
 		usage[client.ID] = client
@@ -83,7 +80,6 @@ func mergeRollbackState(previous, current config.State) config.State {
 		client.UploadBytes = now.UploadBytes
 		client.DownloadBytes = now.DownloadBytes
 		client.MonthlyUsedBytes = now.MonthlyUsedBytes
-		client.MonthlyDownloadBytes = now.MonthlyDownloadBytes
 		client.DailyUsedBytes = now.DailyUsedBytes
 		client.DailyHistory = now.DailyHistory
 		client.Month = now.Month

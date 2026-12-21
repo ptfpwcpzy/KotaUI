@@ -26,7 +26,6 @@ type Runtime struct {
 	PanelPath        string
 	SubscriptionPort int
 	Domain           string
-	CertificateType  string
 	TLSCert          string
 	TLSKey           string
 	AdminUser        string
@@ -43,9 +42,6 @@ type State struct {
 	Clients         []Client                   `json:"clients"`
 	RelayTraffic    RelayTraffic               `json:"relayTraffic,omitempty"`
 	TrafficCounters map[string]TrafficCounters `json:"trafficCounters,omitempty"`
-	DailyUsage      []DailyUsage               `json:"dailyUsage,omitempty"`
-	DailyDate       string                     `json:"dailyDate,omitempty"`
-	DailyAnchor     int64                      `json:"dailyAnchor,omitempty"`
 	Created         time.Time                  `json:"created"`
 }
 
@@ -140,32 +136,31 @@ type Inbound struct {
 }
 
 type Client struct {
-	ID                   string            `json:"id"`
-	Username             string            `json:"username"`
-	Relay                bool              `json:"relay,omitempty"`
-	SubscriptionSuffix   string            `json:"subscriptionSuffix,omitempty"`
-	InboundIDs           []string          `json:"inboundIds"`
-	Credentials          map[string]string `json:"credentials"`
-	TUICPasswords        map[string]string `json:"tuicPasswords,omitempty"`
-	TotalLimitBytes      int64             `json:"totalLimitBytes"`
-	MonthlyLimitBytes    int64             `json:"monthlyLimitBytes"`
-	UsedBytes            int64             `json:"usedBytes"`
-	UploadBytes          int64             `json:"uploadBytes"`
-	DownloadBytes        int64             `json:"downloadBytes"`
-	MonthlyUsedBytes     int64             `json:"monthlyUsedBytes"`
-	MonthlyDownloadBytes int64             `json:"monthlyDownloadBytes,omitempty"`
-	Month                string            `json:"month"`
-	DailyLimitBytes      int64             `json:"dailyLimitBytes"`
-	DailyUsedBytes       int64             `json:"dailyUsedBytes"`
-	DailyDate            string            `json:"dailyDate,omitempty"`
-	DailyHistory         []DailyUsage      `json:"dailyHistory,omitempty"`
-	ExpiresAt            string            `json:"expiresAt,omitempty"`
-	MaxOnlineIPs         int               `json:"maxOnlineIps"`
-	SpeedLimitEnabled    bool              `json:"speedLimitEnabled,omitempty"`
-	SpeedLimitKBps       int               `json:"speedLimitKBps,omitempty"`
-	Paused               bool              `json:"paused"`
-	LastActiveAt         time.Time         `json:"lastActiveAt,omitempty"`
-	CreatedAt            time.Time         `json:"createdAt"`
+	ID                 string            `json:"id"`
+	Username           string            `json:"username"`
+	Relay              bool              `json:"relay,omitempty"`
+	SubscriptionSuffix string            `json:"subscriptionSuffix,omitempty"`
+	InboundIDs         []string          `json:"inboundIds"`
+	Credentials        map[string]string `json:"credentials"`
+	TUICPasswords      map[string]string `json:"tuicPasswords,omitempty"`
+	TotalLimitBytes    int64             `json:"totalLimitBytes"`
+	MonthlyLimitBytes  int64             `json:"monthlyLimitBytes"`
+	UsedBytes          int64             `json:"usedBytes"`
+	UploadBytes        int64             `json:"uploadBytes"`
+	DownloadBytes      int64             `json:"downloadBytes"`
+	MonthlyUsedBytes   int64             `json:"monthlyUsedBytes"`
+	Month              string            `json:"month"`
+	DailyLimitBytes    int64             `json:"dailyLimitBytes"`
+	DailyUsedBytes     int64             `json:"dailyUsedBytes"`
+	DailyDate          string            `json:"dailyDate,omitempty"`
+	DailyHistory       []DailyUsage      `json:"dailyHistory,omitempty"`
+	ExpiresAt          string            `json:"expiresAt,omitempty"`
+	MaxOnlineIPs       int               `json:"maxOnlineIps"`
+	SpeedLimitEnabled  bool              `json:"speedLimitEnabled,omitempty"`
+	SpeedLimitKBps     int               `json:"speedLimitKBps,omitempty"`
+	Paused             bool              `json:"paused"`
+	LastActiveAt       time.Time         `json:"lastActiveAt,omitempty"`
+	CreatedAt          time.Time         `json:"createdAt"`
 }
 
 // DefaultSpeedLimitKBps 是勾选限速后未填速度时用的默认值：100 KB/s，

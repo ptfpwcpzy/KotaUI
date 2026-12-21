@@ -22,7 +22,6 @@ import (
 // HTTPS 免费接口（ip-api 免费版只有 HTTP，故换 ipwho.is），并发封顶。
 
 type routeHop struct {
-	IP    string  `json:"ip"`
 	Name  string  `json:"name"`
 	Lat   float64 `json:"lat"`
 	Lon   float64 `json:"lon"`
@@ -169,12 +168,12 @@ func traceRoute(target string) (map[string]any, error) {
 	// 定位：服务器自身 + 每一跳（内网 IP 不用查，定位接口也查不到）。
 	serverLat, serverLon := geolocateSelf(ctx)
 	geo := geolocateBatch(ctx, hopIPs(hops))
-	result := []routeHop{{IP: "server", Name: "服务器", Lat: serverLat, Lon: serverLon, Ms: 0}}
+	result := []routeHop{{Name: "服务器", Lat: serverLat, Lon: serverLon, Ms: 0}}
 	for i, h := range hops {
 		g, ok := geo[h.ip]
 		result = append(result, routeDisplayHop(h, g, ok, serverLat, serverLon, i == len(hops)-1))
 	}
-	return map[string]any{"viewerIp": target, "hops": result}, nil
+	return map[string]any{"hops": result}, nil
 }
 
 // 光在光纤里每毫秒往返约 100 公里：延迟 ms 的一跳，离服务器不可能超过 ms*100 公里。
@@ -228,7 +227,7 @@ func routeDisplayHop(h tracedHop, g ipGeo, located bool, serverLat, serverLon fl
 	if isLast {
 		name = "你的位置"
 	}
-	return routeHop{IP: h.ip, Name: name, Lat: lat, Lon: lon, Ms: h.ms, Doubt: doubt}
+	return routeHop{Name: name, Lat: lat, Lon: lon, Ms: h.ms, Doubt: doubt}
 }
 
 func hopIPs(hops []tracedHop) []string {
@@ -395,16 +394,5 @@ func geolocateBatch(ctx context.Context, ips []string) map[string]ipGeo {
 		}(ip)
 	}
 	wg.Wait()
-	return out
-}
-
-// geoByQuery 按响应自带的 query 字段配对：没有 query 的条目直接丢弃。
-func geoByQuery(list []ipGeo) map[string]ipGeo {
-	out := map[string]ipGeo{}
-	for _, g := range list {
-		if g.Query != "" {
-			out[g.Query] = g
-		}
-	}
 	return out
 }

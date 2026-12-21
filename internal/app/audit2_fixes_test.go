@@ -146,7 +146,7 @@ func TestLoginReserveAndSweepKeepsBanned(t *testing.T) {
 	for i := 1; i < loginMaxAttempts; i++ {
 		a.noteLoginFailure(req)
 	}
-	if !a.loginBlocked(req) {
+	if !loginBlockedForTest(a, req) {
 		t.Fatal("expected ban after all reserved attempts fail")
 	}
 	// sweep：封禁条目最旧也不能被淘汰。
@@ -167,7 +167,7 @@ func TestLoginReserveAndSweepKeepsBanned(t *testing.T) {
 func TestTrafficDirtyPersistAfterStop(t *testing.T) {
 	a := testApp(t)
 	if err := a.store.UpdateNoSave(func(s *config.State) error {
-		s.DailyAnchor = 777001
+		s.RelayTraffic.UsedBytes = 777001
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -321,9 +321,6 @@ func TestStatusGetDoesNotWriteFile(t *testing.T) {
 func TestIPv6LiteralURLs(t *testing.T) {
 	a := testApp(t)
 	a.runtime.Domain = "2001:db8::1"
-	if got := a.panelURL(); !strings.Contains(got, "://[2001:db8::1]/") {
-		t.Fatalf("panelURL = %q", got)
-	}
 	if got := a.subscriptionBaseURL("/kota-sub"); !strings.Contains(got, "://[2001:db8::1]:1109/") {
 		t.Fatalf("subscriptionBaseURL = %q", got)
 	}

@@ -6,65 +6,31 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
 // Metrics is collected only when the dashboard requests it. No background
 // sampler is kept alive, which keeps KotaUI suitable for small VPS instances.
 type Metrics struct {
-	CPUCount          int       `json:"cpuCount"`
-	CPUPercent        float64   `json:"cpuPercent"`
-	MemoryTotal       uint64    `json:"memoryTotal"`
-	MemoryAvailable   uint64    `json:"memoryAvailable"`
-	SwapTotal         uint64    `json:"swapTotal"`
-	SwapFree          uint64    `json:"swapFree"`
-	DiskTotal         uint64    `json:"diskTotal"`
-	DiskFree          uint64    `json:"diskFree"`
-	NetworkRXBytes    uint64    `json:"networkRxBytes"`
-	NetworkTXBytes    uint64    `json:"networkTxBytes"`
-	ActiveConnections int       `json:"activeConnections"`
-	ActiveSourceIPs   int       `json:"activeSourceIPs"`
-	Load              []float64 `json:"load"`
-	Uptime            uint64    `json:"uptime"`
-	Hostname          string    `json:"hostname"`
-	Kernel            string    `json:"kernel"`
-	CollectedAt       time.Time `json:"collectedAt"`
+	CPUCount          int     `json:"cpuCount"`
+	CPUPercent        float64 `json:"cpuPercent"`
+	MemoryTotal       uint64  `json:"memoryTotal"`
+	MemoryAvailable   uint64  `json:"memoryAvailable"`
+	NetworkRXBytes    uint64  `json:"networkRxBytes"`
+	NetworkTXBytes    uint64  `json:"networkTxBytes"`
+	ActiveConnections int     `json:"activeConnections"`
 }
 
-func Collect(dataPath string, inboundPorts []int) Metrics {
-	m := Metrics{CPUCount: runtime.NumCPU(), Load: []float64{0, 0, 0}, CollectedAt: time.Now().UTC()}
-	m.Hostname, _ = os.Hostname()
-	m.Kernel = runtime.GOOS + "/" + runtime.GOARCH
+func Collect(inboundPorts []int) Metrics {
+	m := Metrics{CPUCount: runtime.NumCPU()}
 	m.CPUPercent = cpuPercent()
 	values := readMemInfo()
 	m.MemoryTotal = values["MemTotal"]
 	m.MemoryAvailable = values["MemAvailable"]
-	m.SwapTotal = values["SwapTotal"]
-	m.SwapFree = values["SwapFree"]
 	m.NetworkRXBytes, m.NetworkTXBytes = networkCounters()
-	m.ActiveConnections, m.ActiveSourceIPs = establishedConnectionStats(inboundPorts)
-	if body, err := os.ReadFile("/proc/loadavg"); err == nil {
-		fields := strings.Fields(string(body))
-		for i := 0; i < 3 && i < len(fields); i++ {
-			m.Load[i], _ = strconv.ParseFloat(fields[i], 64)
-		}
-	}
-	if body, err := os.ReadFile("/proc/uptime"); err == nil {
-		fields := strings.Fields(string(body))
-		if len(fields) > 0 {
-			seconds, _ := strconv.ParseFloat(fields[0], 64)
-			m.Uptime = uint64(seconds)
-		}
-	}
-	var stat syscall.Statfs_t
-	if syscall.Statfs(dataPath, &stat) == nil {
-		m.DiskTotal = stat.Blocks * uint64(stat.Bsize)
-		m.DiskFree = stat.Bavail * uint64(stat.Bsize)
-	}
+	m.ActiveConnections = establishedConnectionStats(inboundPorts)
 	return m
 }
-
 func readMemInfo() map[string]uint64 {
 	values := map[string]uint64{}
 	file, err := os.Open("/proc/meminfo")
@@ -116,9 +82,9 @@ func networkCounters() (uint64, uint64) {
 	return rx, tx
 }
 
-func establishedConnectionStats(ports []int) (int, int) {
+func establishedConnectionStats(ports []int) int {
 	if len(ports) == 0 {
-		return 0, 0
+		return 0
 	}
 	wanted := make(map[uint64]struct{}, len(ports))
 	for _, port := range ports {
@@ -127,7 +93,6 @@ func establishedConnectionStats(ports []int) (int, int) {
 		}
 	}
 	connections := 0
-	sources := make(map[string]struct{})
 	for _, name := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
 		body, err := os.ReadFile(name)
 		if err != nil {
@@ -151,10 +116,9 @@ func establishedConnectionStats(ports []int) (int, int) {
 				continue
 			}
 			connections++
-			sources[remote[0]] = struct{}{}
 		}
 	}
-	return connections, len(sources)
+	return connections
 }
 
 func cpuPercent() float64 {

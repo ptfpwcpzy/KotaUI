@@ -1,8 +1,6 @@
 package app
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -31,17 +29,12 @@ const (
 )
 
 type pingSample struct {
-	TargetID      string    `json:"targetId"`
-	CheckedAt     time.Time `json:"checkedAt"`
-	Address       string    `json:"address,omitempty"`
-	AddressFamily string    `json:"addressFamily,omitempty"`
-	MinMs         float64   `json:"minMs"`
-	AvgMs         float64   `json:"avgMs"`
-	MaxMs         float64   `json:"maxMs"`
-	Sent          int       `json:"sent"`
-	Received      int       `json:"received"`
-	Loss          float64   `json:"loss"`
-	Error         string    `json:"error,omitempty"`
+	TargetID  string    `json:"targetId"`
+	CheckedAt time.Time `json:"checkedAt"`
+	AvgMs     float64   `json:"avgMs"`
+	MaxMs     float64   `json:"maxMs"`
+	Sent      int       `json:"sent"`
+	Received  int       `json:"received"`
 }
 
 type pingSummary struct {
@@ -142,6 +135,10 @@ func (m *pingManager) add(sample pingSample) {
 	defer m.mu.Unlock()
 	m.samples = append(m.samples, sample)
 	m.pruneLocked(time.Now())
+	m.saveLocked()
+}
+
+func (m *pingManager) saveLocked() {
 	body, err := json.MarshalIndent(pingHistoryFile{Samples: m.samples}, "", "  ")
 	if err != nil {
 		return
@@ -175,14 +172,7 @@ func (m *pingManager) removeTarget(id string) {
 		}
 	}
 	m.samples = kept
-	body, err := json.MarshalIndent(pingHistoryFile{Samples: m.samples}, "", "  ")
-	if err != nil {
-		return
-	}
-	tmp := m.path + ".tmp"
-	if err := os.WriteFile(tmp, body, 0600); err == nil {
-		_ = os.Rename(tmp, m.path)
-	}
+	m.saveLocked()
 }
 
 func (a *App) runPingChecks() {
@@ -206,36 +196,22 @@ func (a *App) runPingChecks() {
 
 func (a *App) pingTarget(target config.PingTarget) {
 	values := make([]float64, 0, pingSamples)
-	var lastError string
-	var resolvedAddress, family string
 	for i := 0; i < pingSamples; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), pingTimeout+500*time.Millisecond)
-		value, address, err := systemPing(ctx, target.Address)
+		value, err := systemPing(ctx, target.Address)
 		cancel()
-		if err != nil {
-			lastError = err.Error()
-		} else {
+		if err == nil {
 			values = append(values, value)
-			resolvedAddress = address
-			if ip := net.ParseIP(address); ip != nil {
-				family = "IPv4"
-				if ip.To4() == nil {
-					family = "IPv6"
-				}
-			}
 		}
 		if i+1 < pingSamples {
 			time.Sleep(250 * time.Millisecond)
 		}
 	}
-	sample := pingSample{TargetID: target.ID, CheckedAt: time.Now().UTC(), Address: resolvedAddress, AddressFamily: family, Sent: pingSamples, Received: len(values), Loss: float64(pingSamples-len(values)) * 100 / float64(pingSamples), Error: lastError}
+	sample := pingSample{TargetID: target.ID, CheckedAt: time.Now().UTC(), Sent: pingSamples, Received: len(values)}
 	if len(values) > 0 {
-		sample.MinMs, sample.MaxMs = values[0], values[0]
+		sample.MaxMs = values[0]
 		var sum float64
 		for _, value := range values {
-			if value < sample.MinMs {
-				sample.MinMs = value
-			}
 			if value > sample.MaxMs {
 				sample.MaxMs = value
 			}
@@ -246,28 +222,19 @@ func (a *App) pingTarget(target config.PingTarget) {
 	a.pings.add(sample)
 }
 
-func systemPing(ctx context.Context, address string) (float64, string, error) {
+func systemPing(ctx context.Context, address string) (float64, error) {
 	cmd := exec.CommandContext(ctx, "ping", "-n", "-c", "1", "-W", "2", address)
 	output, err := cmd.CombinedOutput()
-	text := string(output)
-	match := pingTimePattern.FindStringSubmatch(text)
+	match := pingTimePattern.FindStringSubmatch(string(output))
 	if err != nil || len(match) != 2 {
-		return 0, "", errors.New("目标不可达或 ping 命令不可用")
+		return 0, errors.New("目标不可达或 ping 命令不可用")
 	}
 	value, parseErr := strconv.ParseFloat(match[1], 64)
 	if parseErr != nil {
-		return 0, "", fmt.Errorf("无法解析 ping 延迟: %w", parseErr)
+		return 0, fmt.Errorf("无法解析 ping 延迟: %w", parseErr)
 	}
-	resolved := address
-	if host, _, splitErr := net.SplitHostPort(strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(text, "PING "), "["))); splitErr == nil {
-		resolved = host
-	}
-	if ips, resolveErr := net.LookupIP(address); resolveErr == nil && len(ips) > 0 {
-		resolved = ips[0].String()
-	}
-	return value, resolved, nil
+	return value, nil
 }
-
 func validatePingTarget(name, address string) error {
 	if strings.TrimSpace(name) == "" || len([]rune(name)) > 40 {
 		return errors.New("名称不能为空且不能超过 40 个字符")
@@ -308,26 +275,7 @@ func (a *App) networkQuality(w http.ResponseWriter, r *http.Request) {
 	if samples == nil {
 		samples = []pingSample{}
 	}
-	value := map[string]any{"targets": targets, "samples": samples, "summary24h": summarizePingSamples(samples)}
-	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
-		body, err := json.Marshal(value)
-		if err == nil {
-			var compressed bytes.Buffer
-			writer := gzip.NewWriter(&compressed)
-			if _, err = writer.Write(body); err == nil {
-				err = writer.Close()
-			}
-			if err == nil {
-				w.Header().Set("content-type", "application/json; charset=utf-8")
-				w.Header().Set("content-encoding", "gzip")
-				w.Header().Add("vary", "Accept-Encoding")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(compressed.Bytes())
-				return
-			}
-		}
-	}
-	writeJSON(w, http.StatusOK, value)
+	writeJSON(w, http.StatusOK, map[string]any{"targets": targets, "samples": samples, "summary24h": summarizePingSamples(samples)})
 }
 
 func (a *App) pingTargetAction(w http.ResponseWriter, r *http.Request) {

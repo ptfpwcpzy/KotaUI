@@ -109,13 +109,6 @@ func loginClientKey(r *http.Request) string {
 	return host
 }
 
-func (a *App) loginBlocked(r *http.Request) bool {
-	a.loginMu.Lock()
-	defer a.loginMu.Unlock()
-	attempt, exists := a.loginFails[loginClientKey(r)]
-	return exists && time.Now().Before(attempt.blockedUntil)
-}
-
 // reserveLoginAttempt 原子预占一次登录尝试：封禁中、失败数加
 // 在途预占已达单 IP 上限、或全局在途校验已达上限时拒绝。
 // 预占在 noteLoginFailure/clearLoginFailures 时释放。

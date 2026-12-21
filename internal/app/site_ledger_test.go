@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -806,5 +808,12 @@ func TestAggregateSiteRecordsDisabled(t *testing.T) {
 	ledger := readDayLedger(t, dir, "2026-10-29")
 	if ledger.Services["alice"] != nil {
 		t.Fatalf("drained records must not be counted after re-enabling, got %+v", ledger.Services["alice"])
+	}
+}
+
+func TestSiteServiceTableRoundTrip(t *testing.T) {
+	sum := sha256.Sum256([]byte(siteServiceTableText()))
+	if got := hex.EncodeToString(sum[:]); got != "f2936ae409eea049a98fdfdf316803f8da3cc7f758e5fa7ac45a6703b9fdf4e3" {
+		t.Fatalf("site service table hash = %s", got)
 	}
 }

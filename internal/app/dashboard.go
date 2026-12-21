@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/pem"
@@ -39,51 +38,6 @@ type healthHint struct {
 // 可能没有流量增量，窗口太短会把正在用的用户误报为不在线。
 const onlineActivityWindow = 45 * time.Second
 
-func recordedUptime(path string, now time.Time) int64 {
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return 0
-	}
-	started, err := strconv.ParseInt(strings.TrimSpace(string(body)), 10, 64)
-	if err != nil || started <= 0 {
-		return 0
-	}
-	elapsed := now.Sub(time.Unix(started, 0))
-	if elapsed <= 0 {
-		return 0
-	}
-	return int64(elapsed.Seconds())
-}
-
-func singBoxServicePID() int {
-	if systemdAvailable() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		out, err := exec.CommandContext(ctx, "systemctl", "show", "kotaui-singbox", "--property=MainPID", "--value").Output()
-		cancel()
-		if err != nil {
-			return 0
-		}
-		return parseProcessID(out)
-	}
-	return processIDFromFile("/run/kotaui-singbox.pid")
-}
-
-func parseProcessID(raw []byte) int {
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil || pid <= 0 {
-		return 0
-	}
-	return pid
-}
-
-func processIDFromFile(path string) int {
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return 0
-	}
-	return parseProcessID(body)
-}
-
 func processUptimeFromProc(procRoot string, pid int, bootSeconds float64) int64 {
 	if pid <= 0 || bootSeconds <= 0 {
 		return 0
@@ -91,17 +45,6 @@ func processUptimeFromProc(procRoot string, pid int, bootSeconds float64) int64 
 	processDir := filepath.Join(procRoot, strconv.Itoa(pid))
 	ticks := procStartTicks(filepath.Join(processDir, "stat"))
 	return uptimeFromStartTicks(ticks, 100, bootSeconds)
-}
-
-func singBoxProcessUptimeFromProc(procRoot string, pid int, bootSeconds float64) int64 {
-	if pid <= 0 {
-		return 0
-	}
-	cmd, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "cmdline"))
-	if err != nil || !isManagedSingBox(cmd) {
-		return 0
-	}
-	return processUptimeFromProc(procRoot, pid, bootSeconds)
 }
 
 func panelUptimeSeconds(startedAt time.Time, bootSeconds float64) int64 {
@@ -114,11 +57,6 @@ func panelUptimeSeconds(startedAt time.Time, bootSeconds float64) int64 {
 		return int64(elapsed.Seconds())
 	}
 	return 0
-}
-
-func isManagedSingBox(raw []byte) bool {
-	text := strings.ToLower(string(bytes.ReplaceAll(raw, []byte{0}, []byte{' '})))
-	return strings.Contains(text, "sing-box") && strings.Contains(text, " run")
 }
 
 func procBootSeconds() float64 {
@@ -187,10 +125,6 @@ func recentOnlineUsers(clients []config.Client, now time.Time) []map[string]any 
 		out = append(out, map[string]any{"username": client.Username, "lastActiveAt": client.LastActiveAt})
 	}
 	return out
-}
-
-func certificateStatus(certPath string) certificateInfo {
-	return certificateStatusForHost(certPath, "")
 }
 
 // certificateStatusForHost 在有效期之外还校验 SAN 与当前域名/IP 一致：
@@ -410,7 +344,7 @@ func (a *App) dashboard(w http.ResponseWriter, _ *http.Request) {
 	}
 	bootSeconds := procBootSeconds()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"metrics":             system.Collect(a.runtime.DataDir, ports),
+		"metrics":             system.Collect(ports),
 		"activeClients":       active,
 		"onlineUsers":         recentOnlineUsers(s.Clients, time.Now()),
 		"panelUptime":         panelUptimeSeconds(a.startedAt, bootSeconds),
@@ -419,7 +353,6 @@ func (a *App) dashboard(w http.ResponseWriter, _ *http.Request) {
 		"totalUsed":           totalUsed,
 		"monthlyUsed":         monthlyUsed,
 		"subscriptionBaseURL": a.subscriptionBaseURL(s.Settings.SubscriptionPath),
-		"version":             config.Version,
 		"certificate":         certificate,
 		"services":            services,
 		"healthHints":         dashboardHints(s, certificate, services),

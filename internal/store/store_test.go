@@ -17,12 +17,12 @@ func TestUpdateNoSaveAndPersist(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.UpdateNoSave(func(st *config.State) error {
-		st.DailyAnchor = 4242
+		st.RelayTraffic.UsedBytes = 4242
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.Snapshot().DailyAnchor; got != 4242 {
+	if got := s.Snapshot().RelayTraffic.UsedBytes; got != 4242 {
 		t.Fatalf("in-memory anchor = %d, want 4242", got)
 	}
 	body, err := os.ReadFile(filepath.Join(dir, "state.json"))
@@ -47,7 +47,7 @@ func TestUpdateNoSaveAndPersist(t *testing.T) {
 func setAnchor(t *testing.T, s *Store, v int64) {
 	t.Helper()
 	if err := s.Update(func(st *config.State) error {
-		st.DailyAnchor = v
+		st.RelayTraffic.UsedBytes = v
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -103,7 +103,7 @@ func TestOpenFallsBackToBackup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open must recover from backup: %v", err)
 	}
-	if got := s2.Snapshot().DailyAnchor; got != 7777 {
+	if got := s2.Snapshot().RelayTraffic.UsedBytes; got != 7777 {
 		t.Fatalf("recovered anchor = %d, want 7777 (previous generation)", got)
 	}
 }
@@ -136,19 +136,19 @@ func TestUpdateWithRollbackFailureIsReported(t *testing.T) {
 	// 把主文件路径指到一个目录，保存必然失败。
 	s.path = dir
 	apply := func(state config.State) error {
-		if state.DailyAnchor == 0 {
+		if state.RelayTraffic.UsedBytes == 0 {
 			return errors.New("rollback boom")
 		}
 		return nil
 	}
 	err = s.UpdateWith(func(st *config.State) error {
-		st.DailyAnchor = 1
+		st.RelayTraffic.UsedBytes = 1
 		return nil
 	}, apply)
 	if err == nil || !strings.Contains(err.Error(), "回滚") || !strings.Contains(err.Error(), "rollback boom") {
 		t.Fatalf("rollback failure must be reported, got %v", err)
 	}
-	if got := s.Snapshot().DailyAnchor; got != 0 {
+	if got := s.Snapshot().RelayTraffic.UsedBytes; got != 0 {
 		t.Fatalf("candidate must not commit on save failure, anchor = %d", got)
 	}
 }

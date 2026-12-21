@@ -295,7 +295,6 @@ func (a *App) syncTrafficInternal(force bool) {
 			if client.Month != month {
 				client.Month = month
 				client.MonthlyUsedBytes = 0
-				client.MonthlyDownloadBytes = 0
 			}
 			if client.DailyDate != today {
 				if client.DailyDate != "" {
@@ -322,7 +321,6 @@ func (a *App) syncTrafficInternal(force bool) {
 				client.DownloadBytes += download
 				client.UsedBytes += delta
 				client.MonthlyUsedBytes += delta
-				client.MonthlyDownloadBytes += download
 				client.DailyUsedBytes += delta
 				client.LastActiveAt = nowTime.UTC()
 			}
@@ -419,14 +417,6 @@ func (a *App) reloadCoreConfig() {
 	}
 }
 
-func totalClientUsage(state config.State) int64 {
-	var total int64
-	for _, client := range state.Clients {
-		total += client.UsedBytes
-	}
-	return total
-}
-
 func (a *App) resetMonth() {
 	if a.updateIsRunning() || a.settingsApplyInProgress() {
 		return
@@ -466,7 +456,6 @@ func (a *App) resetMonth() {
 			if s.Clients[i].Month != current {
 				s.Clients[i].Month = current
 				s.Clients[i].MonthlyUsedBytes = 0
-				s.Clients[i].MonthlyDownloadBytes = 0
 			}
 		}
 		return nil
@@ -476,38 +465,6 @@ func (a *App) resetMonth() {
 	if err := a.restartManagedSingBox(); err != nil {
 		log.Printf("sing-box 核心重启失败: %v", err)
 	}
-}
-
-func (a *App) recordDailyUsage(totalUsed int64, now time.Time) {
-	today := now.In(config.PanelLocation).Format("2006-01-02")
-	// Dashboard is polled frequently; avoid rewriting state.json on every
-	// request while the current daily bucket is unchanged.
-	if current := a.store.Snapshot(); current.DailyDate == today {
-		return
-	}
-	// Daily usage bookkeeping never touches the generated sing-box config,
-	// so persist without restarting the core.
-	_ = a.persistStateOnly(func(s *config.State) error {
-		if s.DailyDate == "" {
-			s.DailyDate = today
-			s.DailyAnchor = totalUsed
-			return nil
-		}
-		if s.DailyDate == today {
-			return nil
-		}
-		delta := totalUsed - s.DailyAnchor
-		if delta < 0 {
-			delta = 0
-		}
-		s.DailyUsage = append(s.DailyUsage, config.DailyUsage{Date: s.DailyDate, Bytes: delta})
-		if len(s.DailyUsage) > 14 {
-			s.DailyUsage = s.DailyUsage[len(s.DailyUsage)-14:]
-		}
-		s.DailyDate = today
-		s.DailyAnchor = totalUsed
-		return nil
-	})
 }
 
 func dailyTrafficByUser(s config.State, now time.Time) []map[string]any {

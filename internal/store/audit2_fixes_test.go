@@ -22,7 +22,7 @@ func TestOpenRecoversFromBakWhenMainMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := recovered.Snapshot().DailyAnchor; got != 111 {
+	if got := recovered.Snapshot().RelayTraffic.UsedBytes; got != 111 {
 		t.Fatalf("recovered anchor = %d, want 111 from bak", got)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "state.json")); err != nil {
@@ -50,7 +50,7 @@ func TestSaveDoesNotOverwriteBakWithCorruptMain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := recovered.Snapshot().DailyAnchor; got != 111 {
+	if got := recovered.Snapshot().RelayTraffic.UsedBytes; got != 111 {
 		t.Fatalf("recovered anchor = %d, want 111", got)
 	}
 	bakAfter, err := os.ReadFile(filepath.Join(dir, "state.json.bak"))
@@ -65,7 +65,7 @@ func TestSaveDoesNotOverwriteBakWithCorruptMain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := again.Snapshot().DailyAnchor; got != 111 {
+	if got := again.Snapshot().RelayTraffic.UsedBytes; got != 111 {
 		t.Fatalf("anchor after reopen = %d", got)
 	}
 }

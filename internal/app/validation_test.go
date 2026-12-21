@@ -18,7 +18,7 @@ func TestReservedServicePortsIncludesClash(t *testing.T) {
 	if ports[1109] != "订阅服务" || ports[1989] != "面板" {
 		t.Fatalf("reserved ports = %v", ports)
 	}
-	if err := validateReservedPort(19091, runtime); err == nil {
+	if err := validateReservedPortForState(19091, runtime, config.State{}); err == nil {
 		t.Fatal("inbound must not use the clash port")
 	}
 }

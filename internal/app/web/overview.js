@@ -375,7 +375,7 @@
     const chain = hops.map((hop, i) => {
       const name = `<b>${window.esc(hop.name)}</b>`;
       const ms = i === 0 ? '' : ` <span class="ms ${routeTCls(hop.ms)}">${(Number(hop.ms)||0).toFixed(1)} ms</span>`;
-      const doubt = hop.doubt ? ' <span class="doubt">位置存疑</span>' : '';
+      const doubt = hop.doubt ? ' <span>位置存疑</span>' : '';
       return `<span>${name}${ms}${doubt}</span>`;
     }).join('<span class="arr">→</span>');
     card.innerHTML = head + map
@@ -405,7 +405,7 @@
     let card = host.querySelector('.route-map-card');
     if (!card) {
       card = document.createElement('section');
-      card.className = 'card section route-map-card route-card';
+      card.className = 'card section route-map-card';
       host.append(card);
     }
     if (routeLoaded) {

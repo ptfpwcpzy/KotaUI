@@ -15,10 +15,6 @@ import (
 )
 
 func (a *App) settings(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet {
-		writeJSON(w, http.StatusOK, toPublicSettings(a.store.Snapshot().Settings))
-		return
-	}
 	if r.Method != http.MethodPut {
 		methodNotAllowed(w)
 		return

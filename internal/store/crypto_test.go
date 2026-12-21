@@ -160,7 +160,7 @@ func TestBackupIsEncrypted(t *testing.T) {
 	if err := s.Update(setSecrets); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Update(func(st *config.State) error { st.DailyAnchor = 1; return nil }); err != nil {
+	if err := s.Update(func(st *config.State) error { st.RelayTraffic.UsedBytes = 1; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	assertNoPlaintext(t, diskBody(t, dir, "state.json.bak"))
@@ -255,7 +255,7 @@ func TestCorruptCiphertextFallsBackToBackup(t *testing.T) {
 	if err := s.Update(func(st *config.State) error { *st = secretState(); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Update(func(st *config.State) error { st.DailyAnchor = 1; return nil }); err != nil {
+	if err := s.Update(func(st *config.State) error { st.RelayTraffic.UsedBytes = 1; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	body := diskBody(t, dir, "state.json")
@@ -313,7 +313,7 @@ func TestEncPrefixPlaintextRoundTripThroughStore(t *testing.T) {
 		t.Fatalf("tricky plaintext must round trip: %#v", got.Clients[0].Credentials)
 	}
 	// 再保存一次触发备份：备份也不能把密文二次加密弄坏。
-	if err := s2.Update(func(st *config.State) error { st.DailyAnchor = 1; return nil }); err != nil {
+	if err := s2.Update(func(st *config.State) error { st.RelayTraffic.UsedBytes = 1; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	s3, err := Open(dir, "example.com")

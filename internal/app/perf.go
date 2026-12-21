@@ -188,14 +188,6 @@ func gzipAPIMiddleware(next http.Handler) http.Handler {
 		if g.status == 0 {
 			g.status = http.StatusOK
 		}
-		if w.Header().Get("content-encoding") != "" {
-			// handler 已自行压缩（如 network-quality），不能再压一层，
-			// 否则浏览器解一层后还是二进制，JSON 解析失败一直重试。
-			w.Header().Set("content-length", strconv.Itoa(len(body)))
-			w.WriteHeader(g.status)
-			_, _ = w.Write(body)
-			return
-		}
 		if len(body) < 1024 || g.status != http.StatusOK {
 			w.Header().Set("content-length", strconv.Itoa(len(body)))
 			w.WriteHeader(g.status)

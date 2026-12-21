@@ -26,15 +26,13 @@ type sniTestRequest struct {
 }
 
 type sniTestResult struct {
-	Host        string `json:"host"`
-	Address     string `json:"address,omitempty"`
-	Port        int    `json:"port"`
-	OK          bool   `json:"ok"`
-	LatencyMS   int64  `json:"latencyMs"`
-	TLSVersion  string `json:"tlsVersion,omitempty"`
-	ALPN        string `json:"alpn,omitempty"`
-	Certificate string `json:"certificate,omitempty"`
-	Message     string `json:"message,omitempty"`
+	Host       string `json:"host"`
+	Address    string `json:"address,omitempty"`
+	Port       int    `json:"port"`
+	OK         bool   `json:"ok"`
+	LatencyMS  int64  `json:"latencyMs"`
+	TLSVersion string `json:"tlsVersion,omitempty"`
+	Message    string `json:"message,omitempty"`
 }
 
 func (a *App) sniTest(w http.ResponseWriter, r *http.Request) {
@@ -165,10 +163,7 @@ func probeSNI(ctx context.Context, host string, port int) (sniTestResult, error)
 			lastErr = err
 			continue
 		}
-		result := sniTestResult{Address: ip.String(), LatencyMS: time.Since(started).Milliseconds(), TLSVersion: tlsVersionName(state.Version), ALPN: state.NegotiatedProtocol}
-		if len(state.PeerCertificates) > 0 {
-			result.Certificate = state.PeerCertificates[0].Subject.CommonName
-		}
+		result := sniTestResult{Address: ip.String(), LatencyMS: time.Since(started).Milliseconds(), TLSVersion: tlsVersionName(state.Version)}
 		return result, nil
 	}
 	if lastErr == nil {

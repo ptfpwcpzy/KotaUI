@@ -105,7 +105,6 @@ func loadRuntime() (config.Runtime, error) {
 		PanelPath:        config.NormalizePath(value("KOTAUI_PANEL_PATH", "ptf")),
 		SubscriptionPort: subscriptionPort,
 		Domain:           domain,
-		CertificateType:  value("KOTAUI_CERT_TYPE", "domain"),
 		TLSCert:          value("KOTAUI_TLS_CERT", filepath.Join(dataDir, "certs", "fullchain.pem")),
 		TLSKey:           value("KOTAUI_TLS_KEY", filepath.Join(dataDir, "certs", "privkey.pem")),
 		AdminUser:        adminUser,

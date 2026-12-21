@@ -98,7 +98,7 @@ func TestClientCreateClearsUsageAndUpdateSavesSpeedLimit(t *testing.T) {
 	w = request(t, h, http.MethodPost, "/api/clients", map[string]any{
 		"username": "alice", "inboundIds": []string{inbound.ID},
 		"usedBytes": 999, "uploadBytes": 1, "downloadBytes": 2,
-		"monthlyUsedBytes": 3, "monthlyDownloadBytes": 4, "dailyUsedBytes": 5,
+		"monthlyUsedBytes": 3, "dailyUsedBytes": 5,
 		"paused": true, "relay": true,
 		"dailyHistory": []map[string]any{{"date": "2026-01-01", "bytes": 7}},
 		"lastActiveAt": "2026-01-01T00:00:00Z",
@@ -109,7 +109,7 @@ func TestClientCreateClearsUsageAndUpdateSavesSpeedLimit(t *testing.T) {
 	var client config.Client
 	_ = json.Unmarshal(w.Body.Bytes(), &client)
 	if client.UsedBytes != 0 || client.UploadBytes != 0 || client.DownloadBytes != 0 ||
-		client.MonthlyUsedBytes != 0 || client.MonthlyDownloadBytes != 0 || client.DailyUsedBytes != 0 ||
+		client.MonthlyUsedBytes != 0 || client.DailyUsedBytes != 0 ||
 		client.Paused || client.Relay || len(client.DailyHistory) != 0 || !client.LastActiveAt.IsZero() {
 		t.Fatalf("new client must start from zero: %#v", client)
 	}
@@ -217,16 +217,16 @@ func writeTestCertificate(t *testing.T, notBefore, notAfter time.Time) string {
 
 func TestCertificateStatusValidityWindow(t *testing.T) {
 	now := time.Now()
-	expired := certificateStatus(writeTestCertificate(t, now.Add(-48*time.Hour), now.Add(-time.Hour)))
+	expired := certificateStatusForHost(writeTestCertificate(t, now.Add(-48*time.Hour), now.Add(-time.Hour)), "")
 	if expired.Valid || !strings.Contains(expired.Message, "过期") {
 		t.Fatalf("expired cert: %#v", expired)
 	}
-	notYet := certificateStatus(writeTestCertificate(t, now.Add(time.Hour), now.Add(48*time.Hour)))
+	notYet := certificateStatusForHost(writeTestCertificate(t, now.Add(time.Hour), now.Add(48*time.Hour)), "")
 	if notYet.Valid || !strings.Contains(notYet.Message, "尚未生效") {
 		t.Fatalf("not-yet-valid cert: %#v", notYet)
 	}
 	// 刚过期不到一天：天数截断为 0 也必须判过期，不能靠 days<0。
-	justExpired := certificateStatus(writeTestCertificate(t, now.Add(-48*time.Hour), now.Add(-time.Minute)))
+	justExpired := certificateStatusForHost(writeTestCertificate(t, now.Add(-48*time.Hour), now.Add(-time.Minute)), "")
 	if justExpired.Valid {
 		t.Fatalf("just-expired cert must be invalid: %#v", justExpired)
 	}
@@ -253,17 +253,6 @@ func TestRouteCachePruneAndCap(t *testing.T) {
 	routeCacheMu.Unlock()
 	if size > routeCacheMaxEntries {
 		t.Fatalf("route cache size %d exceeds cap %d", size, routeCacheMaxEntries)
-	}
-}
-
-func TestGeoByQueryPairsByQueryField(t *testing.T) {
-	got := geoByQuery([]ipGeo{
-		{Query: "203.0.113.2", City: "B"},
-		{Query: "203.0.113.1", City: "A"},
-		{City: "no-query"},
-	})
-	if got["203.0.113.1"].City != "A" || got["203.0.113.2"].City != "B" || len(got) != 2 {
-		t.Fatalf("geo pairing wrong: %#v", got)
 	}
 }
 
@@ -309,9 +298,6 @@ func TestSubscriptionIsReadOnly(t *testing.T) {
 }
 
 func TestSubscriptionEmptyLinksUnavailable(t *testing.T) {
-	if subscriptionNodeCount("") != 0 || subscriptionNodeCount("a\nb") != 2 {
-		t.Fatal("node count must be 0 for empty links")
-	}
 	a := testApp(t)
 	if err := a.store.Update(func(state *config.State) error {
 		state.Inbounds = []config.Inbound{{ID: "hy2", Name: "hy2", Type: "hysteria2", Enabled: false, Port: 24443}}

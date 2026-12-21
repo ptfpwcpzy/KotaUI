@@ -26,11 +26,13 @@ func TestSelfSignedCertToggleRoundTrip(t *testing.T) {
 	if _, err := os.Stat(certPath); err != nil {
 		t.Fatalf("cert file: %v", err)
 	}
-	w = request(t, h, http.MethodGet, "/api/inbounds", nil, cookie)
-	var inbounds []config.Inbound
-	_ = json.Unmarshal(w.Body.Bytes(), &inbounds)
-	if len(inbounds) != 1 || !inbounds[0].SelfSignedCert {
-		t.Fatalf("echo: %#v", inbounds)
+	w = request(t, h, http.MethodGet, "/api/state", nil, cookie)
+	var state struct {
+		Inbounds []config.Inbound `json:"inbounds"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &state)
+	if len(state.Inbounds) != 1 || !state.Inbounds[0].SelfSignedCert {
+		t.Fatalf("echo: %#v", state.Inbounds)
 	}
 	w = request(t, h, http.MethodPatch, "/api/inbounds/"+created.ID, map[string]any{"name": "hy2", "type": "hysteria2", "port": 24443, "selfSignedCert": false}, cookie)
 	if w.Code != http.StatusOK || a.store.Snapshot().Inbounds[0].SelfSignedCert {

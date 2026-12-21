@@ -22,8 +22,6 @@ import (
 
 func (a *App) inbounds(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
-	case http.MethodGet:
-		writeJSON(w, http.StatusOK, toPublicInbounds(a.store.Snapshot().Inbounds))
 	case http.MethodPost:
 		var request inboundPatchRequest
 		if err := decodeJSON(r, &request); err != nil {
@@ -242,17 +240,6 @@ func (a *App) inboundAction(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) clients(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
-	case http.MethodGet:
-		a.resetMonth()
-		a.syncTraffic()
-		snapshot := a.store.Snapshot()
-		clients := make([]config.Client, 0, len(snapshot.Clients)+1)
-		clients = append(clients, snapshot.Clients...)
-		if relay := snapshot.Settings.Relay; relay.Enabled && relay.Role == "landing" {
-			traffic := snapshot.RelayTraffic
-			clients = append(clients, config.Client{ID: "relay", Username: "中转主机A", Relay: true, InboundIDs: []string{}, UsedBytes: traffic.UsedBytes, MonthlyUsedBytes: traffic.MonthlyUsedBytes, DailyUsedBytes: traffic.DailyUsedBytes})
-		}
-		writeJSON(w, http.StatusOK, toPublicClients(clients))
 	case http.MethodPost:
 		var request clientCreateRequest
 
@@ -267,7 +254,6 @@ func (a *App) clients(w http.ResponseWriter, r *http.Request) {
 		client.UploadBytes = 0
 		client.DownloadBytes = 0
 		client.MonthlyUsedBytes = 0
-		client.MonthlyDownloadBytes = 0
 		client.DailyUsedBytes = 0
 		client.DailyHistory = nil
 		client.Paused = false
@@ -417,7 +403,6 @@ func (a *App) clientAction(w http.ResponseWriter, r *http.Request) {
 				c.UploadBytes = 0
 				c.DownloadBytes = 0
 				c.MonthlyUsedBytes = 0
-				c.MonthlyDownloadBytes = 0
 				c.DailyUsedBytes = 0
 			case "rotate":
 				types := make(map[string]string, len(s.Inbounds))

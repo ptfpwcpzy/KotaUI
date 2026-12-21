@@ -173,7 +173,6 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("/api/login", a.login)
 	mux.HandleFunc("/api/logout", a.logout)
 	mux.HandleFunc("/api/state", a.auth(a.state))
-	mux.HandleFunc("/api/overview", a.auth(a.dashboard))
 	mux.HandleFunc("/api/dashboard", a.auth(a.dashboard))
 	mux.HandleFunc("/api/route", a.auth(a.routeTrace))
 	mux.HandleFunc("/api/inbounds", a.auth(a.inbounds))

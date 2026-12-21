@@ -3,7 +3,6 @@ package app
 import (
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/ptfpwcpzy/KotaUI/internal/config"
 )
@@ -25,14 +24,11 @@ type publicRelaySettings struct {
 }
 
 type publicSettings struct {
-	Domain            string                    `json:"domain"`
-	SubscriptionPath  string                    `json:"subscriptionPath"`
 	RealityCandidates []config.RealityCandidate `json:"realityCandidates"`
 	OutboundStrategy  string                    `json:"outboundStrategy"`
 	BlockedDomains    []string                  `json:"blockedDomains"`
 	BlockBitTorrent   bool                      `json:"blockBitTorrent"`
 	SiteDetailEnabled bool                      `json:"siteDetailEnabled"`
-	PingTargets       []config.PingTarget       `json:"pingTargets,omitempty"`
 	Relay             publicRelaySettings       `json:"relay"`
 	IPv6              config.IPv6Settings       `json:"ipv6"`
 }
@@ -41,7 +37,6 @@ type publicInbound struct {
 	ID              string `json:"id"`
 	Name            string `json:"name"`
 	Type            string `json:"type"`
-	Listen          string `json:"listen"`
 	Port            int    `json:"port"`
 	Enabled         bool   `json:"enabled"`
 	Network         string `json:"network,omitempty"`
@@ -56,53 +51,41 @@ type publicInbound struct {
 }
 
 type publicClient struct {
-	ID                   string              `json:"id"`
-	Username             string              `json:"username"`
-	Relay                bool                `json:"relay,omitempty"`
-	SubscriptionSuffix   string              `json:"subscriptionSuffix,omitempty"`
-	InboundIDs           []string            `json:"inboundIds"`
-	TotalLimitBytes      int64               `json:"totalLimitBytes"`
-	MonthlyLimitBytes    int64               `json:"monthlyLimitBytes"`
-	UsedBytes            int64               `json:"usedBytes"`
-	UploadBytes          int64               `json:"uploadBytes"`
-	DownloadBytes        int64               `json:"downloadBytes"`
-	MonthlyUsedBytes     int64               `json:"monthlyUsedBytes"`
-	MonthlyDownloadBytes int64               `json:"monthlyDownloadBytes,omitempty"`
-	Month                string              `json:"month"`
-	DailyLimitBytes      int64               `json:"dailyLimitBytes"`
-	DailyUsedBytes       int64               `json:"dailyUsedBytes"`
-	DailyDate            string              `json:"dailyDate,omitempty"`
-	DailyHistory         []config.DailyUsage `json:"dailyHistory,omitempty"`
-	ExpiresAt            string              `json:"expiresAt,omitempty"`
-	MaxOnlineIPs         int                 `json:"maxOnlineIps"`
-	SpeedLimitEnabled    bool                `json:"speedLimitEnabled,omitempty"`
-	SpeedLimitKBps       int                 `json:"speedLimitKBps,omitempty"`
-	Paused               bool                `json:"paused"`
-	LastActiveAt         time.Time           `json:"lastActiveAt,omitempty"`
-	CreatedAt            time.Time           `json:"createdAt"`
+	ID                 string   `json:"id"`
+	Username           string   `json:"username"`
+	Relay              bool     `json:"relay,omitempty"`
+	SubscriptionSuffix string   `json:"subscriptionSuffix,omitempty"`
+	InboundIDs         []string `json:"inboundIds"`
+	TotalLimitBytes    int64    `json:"totalLimitBytes"`
+	MonthlyLimitBytes  int64    `json:"monthlyLimitBytes"`
+	UsedBytes          int64    `json:"usedBytes"`
+	UploadBytes        int64    `json:"uploadBytes"`
+	DownloadBytes      int64    `json:"downloadBytes"`
+	MonthlyUsedBytes   int64    `json:"monthlyUsedBytes"`
+	Month              string   `json:"month"`
+	DailyLimitBytes    int64    `json:"dailyLimitBytes"`
+	DailyUsedBytes     int64    `json:"dailyUsedBytes"`
+	ExpiresAt          string   `json:"expiresAt,omitempty"`
+	MaxOnlineIPs       int      `json:"maxOnlineIps"`
+	SpeedLimitEnabled  bool     `json:"speedLimitEnabled,omitempty"`
+	SpeedLimitKBps     int      `json:"speedLimitKBps,omitempty"`
+	Paused             bool     `json:"paused"`
 }
 
 type publicState struct {
-	Settings     publicSettings      `json:"settings"`
-	Inbounds     []publicInbound     `json:"inbounds"`
-	Clients      []publicClient      `json:"clients"`
-	RelayTraffic config.RelayTraffic `json:"relayTraffic,omitempty"`
-	DailyUsage   []config.DailyUsage `json:"dailyUsage,omitempty"`
-	DailyDate    string              `json:"dailyDate,omitempty"`
-	Created      time.Time           `json:"created"`
+	Settings publicSettings  `json:"settings"`
+	Inbounds []publicInbound `json:"inbounds"`
+	Clients  []publicClient  `json:"clients"`
 }
 
 func toPublicSettings(settings config.Settings) publicSettings {
 	relay := settings.Relay
 	return publicSettings{
-		Domain:            settings.Domain,
-		SubscriptionPath:  settings.SubscriptionPath,
 		RealityCandidates: settings.RealityCandidates,
 		OutboundStrategy:  settings.OutboundStrategy,
 		BlockedDomains:    settings.BlockedDomains,
 		BlockBitTorrent:   settings.BlockBitTorrent,
 		SiteDetailEnabled: settings.SiteDetailEnabled,
-		PingTargets:       settings.PingTargets,
 		Relay: publicRelaySettings{
 			Enabled:     relay.Enabled,
 			Role:        relay.Role,
@@ -122,7 +105,6 @@ func toPublicInbound(inbound config.Inbound) publicInbound {
 		ID:              inbound.ID,
 		Name:            inbound.Name,
 		Type:            inbound.Type,
-		Listen:          inbound.Listen,
 		Port:            inbound.Port,
 		Enabled:         inbound.Enabled,
 		Network:         inbound.Network,
@@ -147,30 +129,25 @@ func toPublicInbounds(inbounds []config.Inbound) []publicInbound {
 
 func toPublicClient(client config.Client) publicClient {
 	return publicClient{
-		ID:                   client.ID,
-		Username:             client.Username,
-		Relay:                client.Relay,
-		SubscriptionSuffix:   client.SubscriptionSuffix,
-		InboundIDs:           client.InboundIDs,
-		TotalLimitBytes:      client.TotalLimitBytes,
-		MonthlyLimitBytes:    client.MonthlyLimitBytes,
-		UsedBytes:            client.UsedBytes,
-		UploadBytes:          client.UploadBytes,
-		DownloadBytes:        client.DownloadBytes,
-		MonthlyUsedBytes:     client.MonthlyUsedBytes,
-		MonthlyDownloadBytes: client.MonthlyDownloadBytes,
-		Month:                client.Month,
-		DailyLimitBytes:      client.DailyLimitBytes,
-		DailyUsedBytes:       client.DailyUsedBytes,
-		DailyDate:            client.DailyDate,
-		DailyHistory:         client.DailyHistory,
-		ExpiresAt:            client.ExpiresAt,
-		MaxOnlineIPs:         client.MaxOnlineIPs,
-		SpeedLimitEnabled:    client.SpeedLimitEnabled,
-		SpeedLimitKBps:       client.SpeedLimitKBps,
-		Paused:               client.Paused,
-		LastActiveAt:         client.LastActiveAt,
-		CreatedAt:            client.CreatedAt,
+		ID:                 client.ID,
+		Username:           client.Username,
+		Relay:              client.Relay,
+		SubscriptionSuffix: client.SubscriptionSuffix,
+		InboundIDs:         client.InboundIDs,
+		TotalLimitBytes:    client.TotalLimitBytes,
+		MonthlyLimitBytes:  client.MonthlyLimitBytes,
+		UsedBytes:          client.UsedBytes,
+		UploadBytes:        client.UploadBytes,
+		DownloadBytes:      client.DownloadBytes,
+		MonthlyUsedBytes:   client.MonthlyUsedBytes,
+		Month:              client.Month,
+		DailyLimitBytes:    client.DailyLimitBytes,
+		DailyUsedBytes:     client.DailyUsedBytes,
+		ExpiresAt:          client.ExpiresAt,
+		MaxOnlineIPs:       client.MaxOnlineIPs,
+		SpeedLimitEnabled:  client.SpeedLimitEnabled,
+		SpeedLimitKBps:     client.SpeedLimitKBps,
+		Paused:             client.Paused,
 	}
 }
 
@@ -184,13 +161,9 @@ func toPublicClients(clients []config.Client) []publicClient {
 
 func toPublicState(state config.State) publicState {
 	return publicState{
-		Settings:     toPublicSettings(state.Settings),
-		Inbounds:     toPublicInbounds(state.Inbounds),
-		Clients:      toPublicClients(state.Clients),
-		RelayTraffic: state.RelayTraffic,
-		DailyUsage:   state.DailyUsage,
-		DailyDate:    state.DailyDate,
-		Created:      state.Created,
+		Settings: toPublicSettings(state.Settings),
+		Inbounds: toPublicInbounds(state.Inbounds),
+		Clients:  toPublicClients(state.Clients),
 	}
 }
 

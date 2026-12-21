@@ -95,7 +95,6 @@ func (a *App) aggregateSiteRecordsStep() {
 
 func (a *App) syncTrafficStep() {
 	a.syncTraffic()
-	a.recordDailyUsage(totalClientUsage(a.store.Snapshot()), time.Now())
 }
 
 // relayRuleSetWatchStep 是单拍的规则集盯梢：中转分类或指定网站走 IPv6

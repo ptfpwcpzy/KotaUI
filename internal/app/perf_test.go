@@ -86,21 +86,21 @@ func TestGzipAPIMiddleware(t *testing.T) {
 	}
 }
 
-func TestGzipAPIMiddlewareNoDoubleCompress(t *testing.T) {
-	// network-quality handler 已自行 gzip，中间件不能再压一层。
+func TestGzipAPIMiddlewareSingleCompress(t *testing.T) {
+	// handler 只写明文 JSON，中间件是唯一压缩层：解一层即原文。
 	payload := []byte(strings.Repeat(`{"targets":[]}`, 200))
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("content-type", "application/json")
-		w.Header().Set("content-encoding", "gzip")
 		w.WriteHeader(http.StatusOK)
-		gz := gzip.NewWriter(w)
-		_, _ = gz.Write(payload)
-		_ = gz.Close()
+		_, _ = w.Write(payload)
 	})
 	req := httptest.NewRequest("GET", "/api/network-quality", nil)
 	req.Header.Set("Accept-Encoding", "gzip")
 	rec := httptest.NewRecorder()
 	gzipAPIMiddleware(next).ServeHTTP(rec, req)
+	if rec.Header().Get("content-encoding") != "gzip" {
+		t.Fatalf("expected single gzip content-encoding, got %q", rec.Header().Get("content-encoding"))
+	}
 	reader, err := gzip.NewReader(rec.Body)
 	if err != nil {
 		t.Fatalf("body is not single gzip: %v", err)

@@ -73,13 +73,6 @@ func reservedServicePorts(runtime config.Runtime) map[int]string {
 	return ports
 }
 
-func validateReservedPort(port int, runtime config.Runtime) error {
-	if name, exists := reservedServicePorts(runtime)[port]; exists {
-		return fmt.Errorf("端口 %d 已被%s占用", port, name)
-	}
-	return nil
-}
-
 // reservedServicePortsForState 在保留端口基础上加上中转落地端口：
 // 落地 socks 入站与普通入站同在核心里监听，端口撞上核心起不来。
 func reservedServicePortsForState(runtime config.Runtime, state config.State) map[int]string {
@@ -101,8 +94,8 @@ func validateReservedPortForState(port int, runtime config.Runtime, state config
 
 // validateRelayLandingPort 校验启用落地时端口不与入站/保留端口冲突。
 func validateRelayLandingPort(port int, runtime config.Runtime, state config.State) error {
-	if err := validateReservedPort(port, runtime); err != nil {
-		return err
+	if name, exists := reservedServicePorts(runtime)[port]; exists {
+		return fmt.Errorf("端口 %d 已被%s占用", port, name)
 	}
 	for _, inbound := range state.Inbounds {
 		if inbound.Port == port {
