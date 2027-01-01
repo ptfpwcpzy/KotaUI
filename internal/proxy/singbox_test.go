@@ -44,6 +44,34 @@ func TestWriteEnablesLocalUserTrafficStats(t *testing.T) {
 	}
 }
 
+func TestWriteEnablesBuiltInNTP(t *testing.T) {
+	directory := t.TempDir()
+	runtime := config.Runtime{SingBoxConfig: filepath.Join(directory, "config.json"), StatsPort: 19090}
+	if err := Write(config.DefaultState("example.test"), runtime); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(runtime.SingBoxConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		NTP struct {
+			Enabled    bool   `json:"enabled"`
+			Server     string `json:"server"`
+			ServerPort int    `json:"server_port"`
+			Interval   string `json:"interval"`
+			Detour     string `json:"detour"`
+		} `json:"ntp"`
+	}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	ntp := decoded.NTP
+	if !ntp.Enabled || ntp.Server != "pool.ntp.org" || ntp.ServerPort != 123 || ntp.Interval != "30m" || ntp.Detour != "direct" {
+		t.Fatalf("unexpected ntp config: %#v", ntp)
+	}
+}
+
 func TestHysteriaSubscriptionCarriesObfsParameters(t *testing.T) {
 	state := config.DefaultState("example.test")
 	state.Inbounds = []config.Inbound{{ID: "hy2", Name: "hy2", Type: "hysteria2", Enabled: true, Port: 24443, ObfsPassword: "obfs-secret"}}

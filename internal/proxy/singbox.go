@@ -144,7 +144,10 @@ func Write(state config.State, runtime config.Runtime) error {
 		// 只记录 error 级别且输出到 stderr：由 systemd-journald / OpenRC 统一收集并轮转，
 		// 避免在小磁盘 VPS 上因 info 级 access 日志无限增长写满磁盘。面板日志页读取的
 		// 正是服务 stdout/stderr（journalctl / /var/log/kotaui-singbox.log），不受影响。
-		"log":          map[string]any{"level": "error", "timestamp": true},
+		"log": map[string]any{"level": "error", "timestamp": true},
+		// 内置 NTP 校时：SS2022/TLS 按校准时间校验，系统时钟跑偏
+		// （容器宿主机时钟不准）也不会断连；detour 直连不走中转。
+		"ntp":          map[string]any{"enabled": true, "server": "pool.ntp.org", "server_port": 123, "interval": "30m", "detour": "direct"},
 		"inbounds":     inbounds,
 		"outbounds":    outbounds,
 		"experimental": experimental,
