@@ -70,6 +70,12 @@ func TestMaintenanceVersionAndTerminalTile(t *testing.T) {
 	if got := app.installedCommit(); got != "352df19" {
 		t.Fatalf("installedCommit = %q, want 352df19", got)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "installed.commit"), []byte("not-a-commit\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.installedCommit(); got != "" {
+		t.Fatalf("invalid commit = %q, want empty", got)
+	}
 	raw, err := os.ReadFile("web/index.html")
 	if err != nil {
 		t.Fatal(err)
