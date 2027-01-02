@@ -73,6 +73,7 @@ type publicClient struct {
 }
 
 type publicState struct {
+	Version  string          `json:"version,omitempty"`
 	Settings publicSettings  `json:"settings"`
 	Inbounds []publicInbound `json:"inbounds"`
 	Clients  []publicClient  `json:"clients"`

@@ -308,10 +308,30 @@ func hasSystemd() bool {
 	return true
 }
 
+// installedCommit 读安装时写入的 commit，面板维护区显示短版核版本。
+func (a *App) installedCommit() string {
+	body, err := os.ReadFile(filepath.Join(a.runtime.DataDir, "installed.commit"))
+	if err != nil {
+		return ""
+	}
+	commit := strings.TrimSpace(string(body))
+	if len(commit) < 7 {
+		return ""
+	}
+	for _, c := range commit {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return ""
+		}
+	}
+	return commit[:7]
+}
+
 func (a *App) state(w http.ResponseWriter, _ *http.Request) {
 	a.resetMonth()
 	a.syncTraffic()
-	writeJSON(w, http.StatusOK, toPublicState(a.store.Snapshot()))
+	state := toPublicState(a.store.Snapshot())
+	state.Version = a.installedCommit()
+	writeJSON(w, http.StatusOK, state)
 }
 
 func (a *App) dashboard(w http.ResponseWriter, _ *http.Request) {
